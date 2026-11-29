@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`publish-gh-pages`: `release-repository` and `release-tag`**, for `mode: release`: attach the
+  site to a new release in another repository, for a lecture series whose site is built elsewhere
+  (QuantEcon/project-monorepo#78). The action creates `release-tag` in `release-repository` at the
+  head of its default branch, and fails if the tag is there already, so a publish never moves a
+  tag or adds to another's release. It then creates the tag's release with gh, which publishes it
+  only once the archive, checksum and manifest are attached, so a `release: published` workflow
+  there, such as `deploy-release`, finds them. The run need not be triggered by a tag. The token
+  is `github-token`, which must be able to write that repository's contents. `asset-name` then
+  defaults from that repository's name. The manifest's `commit` and `repository` stay the run's,
+  the build's source; `repository`'s meaning is unchanged, and the manual now says it is the
+  repository the run built. Both inputs are empty by default, and then nothing changes. Either
+  one alone, either with another `mode`, an `owner/name` or tag the action does not accept, or an
+  empty `github-token` fails the job before anything runs. A harness job,
+  `publish-release-repository`, checks the tag, the release and the refusals against a stand-in
+  `gh`. (#354)
+
 ## [0.22.0] - 2026-11-28
 
 ### Added

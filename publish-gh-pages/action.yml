@@ -2,7 +2,8 @@ name: 'Publish to GitHub Pages'
 description: >-
   Publishes a built site to GitHub Pages with GitHub's own Pages deploy, so no gh-pages branch is
   needed. On a tag it can also attach the site to the release, as an archive with its checksum and
-  a manifest. The upload, the deploy and the release assets can each run in a job of their own.
+  a manifest, or attach it to a new release in another repository. The upload, the deploy and the
+  release assets can each run in a job of their own.
 author: 'QuantEcon'
 
 # Each description below is copied verbatim into the user manual
@@ -18,7 +19,8 @@ inputs:
       no permission beyond `contents: read`. `deploy` deploys the `github-pages` artifact an
       earlier job's `upload` made, takes no `build-dir` or `cname`, and needs `pages: write` and
       `id-token: write`. `release` makes the release assets from `build-dir`, whatever
-      `create-release-assets` says, and needs `contents: write`. Any other value fails the job,
+      `create-release-assets` says, and needs `contents: write`, or with `release-repository` a
+      token for that repository in `github-token` instead. Any other value fails the job,
       as does `create-release-assets: 'true'` with `upload` or `deploy`.
     required: false
     default: 'all'
@@ -49,17 +51,40 @@ inputs:
   asset-name:
     description: >-
       With `create-release-assets: 'true'` or `mode: release`: the start of each asset's file
-      name. Empty, the default, uses the repository's name followed by `-html`, as in
-      `<repository>-html`. Only letters, digits, `.`, `_` and `-`: any other character fails the
-      job before anything runs, in every mode, since a name with a backslash, say, would give a
-      checksum file that `sha256sum --check` cannot read.
+      name. Empty, the default, uses the name of the repository that gets the release followed by
+      `-html`, as in `<repository>-html`: this repository's, or `release-repository`'s when that
+      is given. Only letters, digits, `.`, `_` and `-`: any other character fails the job before
+      anything runs, in every mode, since a name with a backslash, say, would give a checksum file
+      that `sha256sum --check` cannot read.
+    required: false
+    default: ''
+  release-repository:
+    description: >-
+      With `mode: release`: another repository, as `owner/name`, to attach the site to, such as
+      the repository of a lecture series whose site is built elsewhere. The action creates
+      `release-tag` there at the head of its default branch, and a release of that tag with the
+      three assets, and fails if the tag already exists there. The run need not be triggered by a
+      tag. It needs `release-tag`, and a `github-token` that can write that repository's contents.
+      Empty, the default, attaches the site to this repository's release of the tag the run was
+      triggered by. Any other `mode` fails if it is given.
+    required: false
+    default: ''
+  release-tag:
+    description: >-
+      With `release-repository`: the tag to create there, such as `publish-2026-11-27`. Letters,
+      digits, `.`, `_` and `-`, starting with a letter or a digit, as `restore-gh-pages` reads a
+      tag; any other value fails the job before anything runs. Give both inputs or neither: either
+      one alone fails, as does either with a `mode` other than `release`.
     required: false
     default: ''
   github-token:
     description: >-
       With `create-release-assets: 'true'` or `mode: release`: a token that can write the
-      repository's releases, such as `secrets.GITHUB_TOKEN` in a job with `contents: write`. On a
-      run triggered by a tag, the job fails if it is empty. The Pages deploy does not use it.
+      releases of the repository that gets them, such as `secrets.GITHUB_TOKEN` in a job with
+      `contents: write`. On a run triggered by a tag, the job fails if it is empty. With
+      `release-repository`, it must be able to write that repository's contents, which the job's
+      own `GITHUB_TOKEN` cannot, and the job fails before anything runs if it is empty. The Pages
+      deploy does not use it.
     required: false
     default: ''
 
@@ -93,11 +118,16 @@ runs:
         CNAME: ${{ inputs.cname }}
         CREATE_RELEASE_ASSETS: ${{ inputs.create-release-assets }}
         ASSET_NAME: ${{ inputs.asset-name }}
+        RELEASE_REPOSITORY: ${{ inputs.release-repository }}
+        RELEASE_TAG: ${{ inputs.release-tag }}
+        # Whether a token was given, not the token.
+        HAVE_TOKEN: ${{ inputs.github-token != '' }}
       run: |
         # shellcheck source=scripts/workflow-command.sh
         . "$GITHUB_ACTION_PATH/../scripts/workflow-command.sh"
         single_line "mode=$MODE" "build-dir=$BUILD_DIR" "cname=$CNAME" \
-          "create-release-assets=$CREATE_RELEASE_ASSETS" "asset-name=$ASSET_NAME" || exit 1
+          "create-release-assets=$CREATE_RELEASE_ASSETS" "asset-name=$ASSET_NAME" \
+          "release-repository=$RELEASE_REPOSITORY" "release-tag=$RELEASE_TAG" || exit 1
         case "$MODE" in
           all|upload|deploy|release) ;;
           *)
@@ -125,6 +155,34 @@ runs:
         if [ -n "$ASSET_NAME" ] && ! [[ "$ASSET_NAME" =~ ^[A-Za-z0-9._-]+$ ]]; then
           annotate error "asset-name [$ASSET_NAME] must be letters, digits, '.', '_' and '-' only"
           exit 1
+        fi
+        # Another repository's release (#354). Both values become parts of
+        # API paths and gh arguments, so they are held to the characters a
+        # repository's name and restore-gh-pages' tag allow.
+        if [ -n "$RELEASE_REPOSITORY" ] || [ -n "$RELEASE_TAG" ]; then
+          if [ "$MODE" != release ]; then
+            echo "::error::release-repository and release-tag apply to mode: release alone, not mode: $MODE. Attach the site to another repository's release in a job of its own, with mode: release"
+            exit 1
+          fi
+          if [ -z "$RELEASE_REPOSITORY" ] || [ -z "$RELEASE_TAG" ]; then
+            echo "::error::release-repository and release-tag go together: give both, or neither"
+            exit 1
+          fi
+          owner=${RELEASE_REPOSITORY%%/*}
+          name=${RELEASE_REPOSITORY#*/}
+          if ! [[ "$RELEASE_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] \
+             || [[ "$owner" == . || "$owner" == .. || "$name" == . || "$name" == .. ]]; then
+            annotate error "release-repository [$RELEASE_REPOSITORY] must be owner/name, such as QuantEcon/lecture-dp"
+            exit 1
+          fi
+          if ! [[ "$RELEASE_TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+            annotate error "release-tag [$RELEASE_TAG] must be letters, digits, '.', '_' and '-' only, starting with a letter or a digit"
+            exit 1
+          fi
+          if [ "$HAVE_TOKEN" != true ]; then
+            echo "::error::release-repository is $RELEASE_REPOSITORY, and github-token is empty: pass a token that can write its contents, such as a GitHub App installation token for it"
+            exit 1
+          fi
         fi
         echo "mode: $MODE"
         echo "mode=$MODE" >> "$GITHUB_OUTPUT"
@@ -193,41 +251,106 @@ runs:
         MODE: ${{ inputs.mode }}
         RELEASE_TOKEN: ${{ inputs.github-token }}
         ASSET_NAME: ${{ inputs.asset-name }}
+        RELEASE_REPOSITORY: ${{ inputs.release-repository }}
+        RELEASE_TAG: ${{ inputs.release-tag }}
         BUILD_DIR: ${{ inputs.build-dir }}
         SIZE_MB: ${{ steps.prepare.outputs.size-mb }}
         FILE_COUNT: ${{ steps.prepare.outputs.file-count }}
       run: |
-        # Guard: release assets need a tag trigger and a token. Skip cleanly
-        # off-tag; fail fast on a missing token (clear misconfiguration) so the
-        # upload step does not error mid-flight.
-        if [ "$MODE" = release ]; then
-          ASKED="mode is release"
+        if [ -n "$RELEASE_REPOSITORY" ]; then
+          # Another repository's release: its tag is release-tag, made there
+          # by the next step, so the run need not be triggered by a tag. The
+          # first step has checked both inputs and the token.
+          TAG=$RELEASE_TAG
+          [ -n "$ASSET_NAME" ] || ASSET_NAME="${RELEASE_REPOSITORY#*/}-html"
         else
-          ASKED="create-release-assets is enabled"
+          # Guard: release assets need a tag trigger and a token. Skip cleanly
+          # off-tag; fail fast on a missing token (clear misconfiguration) so the
+          # upload step does not error mid-flight.
+          if [ "$MODE" = release ]; then
+            ASKED="mode is release"
+          else
+            ASKED="create-release-assets is enabled"
+          fi
+          if [ "$GITHUB_REF_TYPE" != "tag" ]; then
+            echo "::warning::$ASKED but this run was not triggered by a tag (GITHUB_REF_TYPE='$GITHUB_REF_TYPE'); skipping release assets."
+            echo "assets-created=false" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+          if [ -z "$RELEASE_TOKEN" ]; then
+            echo "::error::$ASKED but 'github-token' is empty. Pass a token via the github-token input (e.g. secrets.GITHUB_TOKEN)."
+            exit 1
+          fi
+          TAG=$GITHUB_REF_NAME
+          # Default to the repository's name.
+          [ -n "$ASSET_NAME" ] || ASSET_NAME="${GITHUB_REPOSITORY#*/}-html"
         fi
-        if [ "$GITHUB_REF_TYPE" != "tag" ]; then
-          echo "::warning::$ASKED but this run was not triggered by a tag (GITHUB_REF_TYPE='$GITHUB_REF_TYPE'); skipping release assets."
-          echo "assets-created=false" >> $GITHUB_OUTPUT
-          exit 0
-        fi
-        if [ -z "$RELEASE_TOKEN" ]; then
-          echo "::error::$ASKED but 'github-token' is empty. Pass a token via the github-token input (e.g. secrets.GITHUB_TOKEN)."
-          exit 1
-        fi
-
-        # Default to the repository's name.
-        [ -n "$ASSET_NAME" ] || ASSET_NAME="${GITHUB_REPOSITORY#*/}-html"
 
         # Written to RUNNER_TEMP, OUTSIDE build-dir, so the growing tarball
         # can't recurse into itself when build-dir is the cwd or a parent.
-        TAG_NAME="$GITHUB_REF_NAME" OUT_DIR="$RUNNER_TEMP" COMMIT_SHA="$GITHUB_SHA" \
+        # The manifest's commit and repository are the run's, the build's
+        # source, whichever repository gets the release.
+        TAG_NAME="$TAG" OUT_DIR="$RUNNER_TEMP" COMMIT_SHA="$GITHUB_SHA" \
           REPOSITORY="$GITHUB_REPOSITORY" ASSET_NAME="$ASSET_NAME" \
           bash "$GITHUB_ACTION_PATH/../scripts/package-release-assets.sh"
         echo "assets-created=true" >> $GITHUB_OUTPUT
 
+    # Another repository's release (#354), with gh, not action-gh-release.
+    # The tag is made first, through the API, which refuses a tag that
+    # already exists, so a publish never moves a tag or adds to another
+    # publish's release. gh then makes the release as a draft, uploads the
+    # assets and only then publishes it, so the release event that the other
+    # repository's deploy workflow runs on comes once the site is attached.
+    - name: Create the release in release-repository
+      id: release-elsewhere
+      if: steps.create-assets.outputs.assets-created == 'true' && inputs.release-repository != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        RELEASE_REPOSITORY: ${{ inputs.release-repository }}
+        RELEASE_TAG: ${{ inputs.release-tag }}
+        ARCHIVE: ${{ steps.create-assets.outputs.archive-name }}
+        CHECKSUM: ${{ steps.create-assets.outputs.checksum-name }}
+        MANIFEST: ${{ steps.create-assets.outputs.manifest-name }}
+      run: |
+        set -euo pipefail
+        # shellcheck source=scripts/workflow-command.sh
+        . "$GITHUB_ACTION_PATH/../scripts/workflow-command.sh"
+
+        if ! BRANCH=$(gh api "repos/$RELEASE_REPOSITORY" --jq .default_branch); then
+          annotate error "could not read $RELEASE_REPOSITORY (gh's message is above). Check its name, and that github-token can read it"
+          exit 1
+        fi
+        # The branch's name goes into an API path.
+        if ! [[ "$BRANCH" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+          annotate error "$RELEASE_REPOSITORY's default branch [$BRANCH] has a character this action does not put in an API path"
+          exit 1
+        fi
+        if ! HEAD=$(gh api "repos/$RELEASE_REPOSITORY/git/ref/heads/$BRANCH" --jq .object.sha); then
+          annotate error "could not read the head of $RELEASE_REPOSITORY's default branch, $BRANCH (gh's message is above)"
+          exit 1
+        fi
+        if ! [[ "$HEAD" =~ ^[0-9a-f]{40}$ ]]; then
+          annotate error "the head of $RELEASE_REPOSITORY's $BRANCH reads [$HEAD], not a commit's SHA"
+          exit 1
+        fi
+        if ! gh api -X POST "repos/$RELEASE_REPOSITORY/git/refs" \
+            -f "ref=refs/tags/$RELEASE_TAG" -f "sha=$HEAD" > /dev/null; then
+          annotate error "could not create the tag $RELEASE_TAG in $RELEASE_REPOSITORY (gh's message is above). If the tag is there already, publish again under a tag not yet taken there. Otherwise check that github-token can write its contents"
+          exit 1
+        fi
+        echo "Created the tag $RELEASE_TAG in $RELEASE_REPOSITORY at $HEAD, the head of $BRANCH"
+
+        NOTES="The site built from $GITHUB_REPOSITORY at $GITHUB_SHA, by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID."
+        if ! gh release create "$RELEASE_TAG" --repo "$RELEASE_REPOSITORY" --verify-tag \
+            --title "$RELEASE_TAG" --notes "$NOTES" "$ARCHIVE" "$CHECKSUM" "$MANIFEST"; then
+          annotate error "the tag $RELEASE_TAG is in $RELEASE_REPOSITORY, but its release could not be made (gh's message is above). The tag stays: publish again under a tag not yet taken there"
+          exit 1
+        fi
+
     - name: Upload release assets
       id: upload-release
-      if: steps.create-assets.outputs.assets-created == 'true'
+      if: steps.create-assets.outputs.assets-created == 'true' && inputs.release-repository == ''
       uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
       with:
         files: |
@@ -244,6 +367,8 @@ runs:
         CNAME: ${{ inputs.cname }}
         PAGE_URL: ${{ steps.deployment.outputs.page_url }}
         ASSETS_CREATED: ${{ steps.create-assets.outputs.assets-created }}
+        RELEASE_REPOSITORY: ${{ inputs.release-repository }}
+        RELEASE_TAG: ${{ inputs.release-tag }}
       run: |
         echo "::group::Deployment Summary"
         case "$MODE" in
@@ -261,7 +386,9 @@ runs:
         if [ -n "$CNAME" ]; then
           echo "🌐 CNAME file: $CNAME (the custom domain itself is set in Settings -> Pages)"
         fi
-        if [ "$ASSETS_CREATED" == "true" ]; then
+        if [ "$ASSETS_CREATED" == "true" ] && [ -n "$RELEASE_REPOSITORY" ]; then
+          echo "📦 Release created, with its assets: https://github.com/$RELEASE_REPOSITORY/releases/tag/$RELEASE_TAG"
+        elif [ "$ASSETS_CREATED" == "true" ]; then
           echo "📦 Release assets uploaded to: https://github.com/$GITHUB_REPOSITORY/releases/tag/$GITHUB_REF_NAME"
         fi
         echo "::endgroup::"
