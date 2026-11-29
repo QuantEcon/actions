@@ -250,7 +250,7 @@ runs:
         for i in 0 1 2; do
           [ "${outcomes[$i]}" = success ] || continue
           if [ "$i" -gt 0 ]; then
-            echo "::warning::The deploy succeeded on attempt $((i + 1)) of 3. Each attempt before it failed before creating a deployment, as its error above says, which is usually the artifact listing lagging the upload: https://github.com/actions/deploy-pages/issues/451"
+            echo "::warning::The site deployed, on attempt $((i + 1)) of 3. The attempts before it failed before creating a deployment, usually because the run's list of artifacts lagged the upload (https://github.com/actions/deploy-pages/issues/451), and their error annotations need no action"
           fi
           echo "page-url=${urls[$i]}" >> "$GITHUB_OUTPUT"
           exit 0

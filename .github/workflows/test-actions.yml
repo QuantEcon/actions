@@ -4586,8 +4586,9 @@ jobs:
   # A real Pages deploy needs the github-pages environment and Pages
   # permissions, and a release needs a tag: none of that belongs in a pull
   # request's run, so the deploy and the release upload are the staged
-  # canary's to prove. What these two jobs can check here is what the action
-  # packs, and how it reads its inputs.
+  # canary's to prove. What these jobs can check here is what the action
+  # packs, how it reads its inputs, and, with stand-ins for configure-pages
+  # and deploy-pages, how it tries the deploy again (#359).
 
   publish-release-packaging:
     # Decision 5 on #143: release-asset packaging is tested in this harness.
@@ -4926,11 +4927,17 @@ jobs:
     #     page-url;
     #   - created: [created-fail] is not tried again, so nothing deploys twice,
     #     and fails with no page-url;
-    #   - all: mode all, after a real upload, deploys github-pages-<attempt>,
-    #     which the upload made, on the second attempt. The deploy cases ask
-    #     for github-pages.
+    #   - created2: [miss created-fail] is not tried a third time, which shows
+    #     the third attempt reads the second's page_url, and fails with no
+    #     page-url;
+    #   - all: mode all, after a real upload, deploys github-pages-<attempt> on
+    #     the second attempt, and the job then downloads that name, so the
+    #     upload must have used it too. The deploy cases ask for github-pages.
     # The copy goes under a directory whose name starts with a dot, so the
     # gate does not take it for an action. The real deploy is the canary's.
+    # Expect ::warning:: and ::error:: annotations from the action's "Check
+    # the deploy" step in this job's log: they are the action working
+    # correctly, and the assert step below decides the job.
     name: 'publish-gh-pages: a deploy that fails before creating a deployment is tried again after 15 s and 60 s, and one that created one is not'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -4961,7 +4968,7 @@ jobs:
             || { echo "::error::the copy runs no deploy-pages stand-in: the rewrite matched nothing"; exit 1; }
           mkdir harness-site
           echo '<h1>harness</h1>' > harness-site/index.html
-          for plan in 'first:ok' 'third:miss miss ok' 'never:miss miss miss' 'created:created-fail' 'all:miss ok'; do
+          for plan in 'first:ok' 'third:miss miss ok' 'never:miss miss miss' 'created:created-fail' 'created2:miss created-fail' 'all:miss ok'; do
             mkdir -p "$RUNNER_TEMP/pages-stand-in/${plan%%:*}"
             echo "${plan#*:}" > "$RUNNER_TEMP/pages-stand-in/${plan%%:*}/plan"
           done
@@ -5002,6 +5009,15 @@ jobs:
         with:
           mode: 'deploy'
 
+      - name: 'Point the stand-in at the created2 plan'
+        run: echo "PAGES_STAND_IN=$RUNNER_TEMP/pages-stand-in/created2" >> "$GITHUB_ENV"
+      - name: 'created2: [miss created-fail]'
+        id: created2
+        continue-on-error: true
+        uses: ./.harness/publish-gh-pages
+        with:
+          mode: 'deploy'
+
       - name: 'Point the stand-in at the all plan'
         run: echo "PAGES_STAND_IN=$RUNNER_TEMP/pages-stand-in/all" >> "$GITHUB_ENV"
       - name: 'all: [miss ok], after a real upload'
@@ -5012,13 +5028,51 @@ jobs:
           mode: 'all'
           build-dir: 'harness-site'
 
+      # The stand-in shows the name the deploy asked for. This shows the
+      # upload used it too. With the same retry as publish-modes' download.
+      - name: Download what the all case uploaded
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: github-pages-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/all-upload
+
+      - name: Wait 15 s, if the download missed
+        if: steps.download.outcome == 'failure'
+        run: sleep 15
+
+      - name: Download what the all case uploaded, second attempt
+        id: download-2
+        if: steps.download.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: github-pages-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/all-upload
+
+      - name: Wait 60 s, if it missed again
+        if: steps.download-2.outcome == 'failure'
+        run: sleep 60
+
+      - name: Download what the all case uploaded, third attempt
+        id: download-3
+        if: steps.download-2.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: github-pages-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/all-upload
+
       - name: Assert each case deployed as often, as late and under the name its promise says
         env:
+          DOWNLOADED: ${{ steps.download.outcome == 'success' || steps.download-2.outcome == 'success' || steps.download-3.outcome == 'success' }}
           RESULTS: |
             first|${{ steps.first.outcome }}|${{ steps.first.outputs.mode }}|${{ steps.first.outputs.page-url }}
             third|${{ steps.third.outcome }}|${{ steps.third.outputs.mode }}|${{ steps.third.outputs.page-url }}
             never|${{ steps.never.outcome }}|${{ steps.never.outputs.mode }}|${{ steps.never.outputs.page-url }}
             created|${{ steps.created.outcome }}|${{ steps.created.outputs.mode }}|${{ steps.created.outputs.page-url }}
+            created2|${{ steps.created2.outcome }}|${{ steps.created2.outputs.mode }}|${{ steps.created2.outputs.page-url }}
             all|${{ steps.all.outcome }}|${{ steps.all.outputs.mode }}|${{ steps.all.outputs.page-url }}
         run: |
           set -euo pipefail
@@ -5036,6 +5090,7 @@ jobs:
               third)   want="success|deploy|$(url 3)|3|github-pages" ;;
               never)   want="failure|deploy||3|github-pages" ;;
               created) want="failure|deploy||1|github-pages" ;;
+              created2) want="failure|deploy||2|github-pages" ;;
               all)     want="success|all|$(url 2)|2|github-pages-$GITHUB_RUN_ATTEMPT" ;;
             esac
             got="$outcome|$mode|$page_url|$count|$names"
@@ -5057,7 +5112,17 @@ jobs:
             done
             echo "✓ $id: $got"
           done <<< "$RESULTS"
-          [ "$n" -eq 5 ] || { echo "::error::expected 5 cases, read $n"; exit 1; }
+          [ "$n" -eq 6 ] || { echo "::error::expected 6 cases, read $n"; exit 1; }
+
+          if [ "$DOWNLOADED" != true ]; then
+            echo "::error::no github-pages-$GITHUB_RUN_ATTEMPT artifact to download in three attempts, so mode all uploaded under another name than it deployed"
+            bad=1
+          elif ! tar -tf "$RUNNER_TEMP/all-upload/artifact.tar" | grep -qx './index.html'; then
+            echo "::error::the github-pages-$GITHUB_RUN_ATTEMPT artifact holds no ./index.html"
+            bad=1
+          else
+            echo "✓ all: the upload is github-pages-$GITHUB_RUN_ATTEMPT, the name the deploy asked for"
+          fi
           [ "$bad" -eq 0 ]
           echo "✅ a deploy that failed before creating a deployment was tried again after 15 s and 60 s, one that created a deployment was not, and mode all deployed its own attempt's artifact"
 
