@@ -1498,9 +1498,38 @@ jobs:
 
       # #243: upload-artifact skips hidden paths unless include-hidden-files is
       # set, even a path it is given by name, so the artifact used to hold the
-      # reports alone. The upload finished in an earlier step, so a download in
-      # the same job finds it.
+      # reports alone. The upload finished in an earlier step, but the
+      # artifact service's listing can lag it by seconds, as deploy-pages'
+      # does (#359), so a download that misses is tried again after 15 s and
+      # 60 s. The third miss fails the job.
       - name: Download the failure artifact
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: build-fail-guard-reports
+          path: ${{ runner.temp }}/failure-reports
+
+      - name: Wait 15 s, if the download missed
+        if: steps.download.outcome == 'failure'
+        run: sleep 15
+
+      - name: Download the failure artifact, second attempt
+        id: download-2
+        if: steps.download.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: build-fail-guard-reports
+          path: ${{ runner.temp }}/failure-reports
+
+      - name: Wait 60 s, if it missed again
+        if: steps.download-2.outcome == 'failure'
+        run: sleep 60
+
+      - name: Download the failure artifact, third attempt
+        id: download-3
+        if: steps.download-2.outcome == 'failure'
         uses: actions/download-artifact@v8
         with:
           name: build-fail-guard-reports
@@ -3344,8 +3373,36 @@ jobs:
       # #243, as in build-fail-guard. This checks the build-cache artifact, which
       # build-jupyter-cache uploads itself. The execution-reports-html artifact
       # here comes from build-lectures@v0, so build-fail-guard checks that one
-      # against ./build-lectures instead.
+      # against ./build-lectures instead. A download that misses is tried
+      # again after 15 s and 60 s, as in build-fail-guard (#359).
       - name: Download the build-cache artifact
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: build-cache-${{ github.run_id }}
+          path: ${{ runner.temp }}/build-cache
+
+      - name: Wait 15 s, if the download missed
+        if: steps.download.outcome == 'failure'
+        run: sleep 15
+
+      - name: Download the build-cache artifact, second attempt
+        id: download-2
+        if: steps.download.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: build-cache-${{ github.run_id }}
+          path: ${{ runner.temp }}/build-cache
+
+      - name: Wait 60 s, if it missed again
+        if: steps.download-2.outcome == 'failure'
+        run: sleep 60
+
+      - name: Download the build-cache artifact, third attempt
+        id: download-3
+        if: steps.download-2.outcome == 'failure'
         uses: actions/download-artifact@v8
         with:
           name: build-cache-${{ github.run_id }}
@@ -4768,8 +4825,37 @@ jobs:
           mode: 'release'
           build-dir: 'harness-site'
 
+      # The artifact service's listing can lag the upload by seconds, as
+      # deploy-pages' does (#359), so a download that misses is tried again
+      # after 15 s and 60 s. The assert below reads whichever attempt found it.
       - name: Download what mode upload uploaded
         id: download
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: github-pages
+          path: ${{ runner.temp }}/pages
+
+      - name: Wait 15 s, if the download missed
+        if: steps.download.outcome == 'failure'
+        run: sleep 15
+
+      - name: Download what mode upload uploaded, second attempt
+        id: download-2
+        if: steps.download.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: github-pages
+          path: ${{ runner.temp }}/pages
+
+      - name: Wait 60 s, if it missed again
+        if: steps.download-2.outcome == 'failure'
+        run: sleep 60
+
+      - name: Download what mode upload uploaded, third attempt
+        id: download-3
+        if: steps.download-2.outcome == 'failure'
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:
@@ -4779,7 +4865,7 @@ jobs:
       - name: Assert each step did what its mode says, and refused ones did nothing
         env:
           REF_TYPE: ${{ github.ref_type }}
-          DOWNLOAD: ${{ steps.download.outcome }}
+          DOWNLOADED: ${{ steps.download.outcome == 'success' || steps.download-2.outcome == 'success' || steps.download-3.outcome == 'success' }}
           RESULTS: |
             refused|bad-mode|${{ steps.bad-mode.outcome }}|${{ steps.bad-mode.outputs.mode }}|${{ steps.bad-mode.outputs.page-url }}
             refused|deploy-dir|${{ steps.deploy-dir.outcome }}|${{ steps.deploy-dir.outputs.mode }}|${{ steps.deploy-dir.outputs.page-url }}
@@ -4813,13 +4899,167 @@ jobs:
           done <<< "$RESULTS"
           [ "$n" -eq 10 ] || { echo "::error::expected 10 cases, read $n"; exit 1; }
 
-          [ "$DOWNLOAD" = success ] \
-            || { echo "::error::no github-pages artifact to download, so mode upload uploaded nothing"; exit 1; }
+          [ "$DOWNLOADED" = true ] \
+            || { echo "::error::no github-pages artifact to download in three attempts, so mode upload uploaded nothing"; exit 1; }
           tar -tf "$RUNNER_TEMP/pages/artifact.tar" | grep -qx './index.html' \
             || { echo "::error::the github-pages artifact holds no ./index.html"; tar -tf "$RUNNER_TEMP/pages/artifact.tar" || true; exit 1; }
 
           [ "$bad" -eq 0 ]
           echo "✅ mode upload uploaded the site with contents: read alone, mode release skipped off a tag, and every refused combination failed before anything ran"
+
+  publish-deploy-retry:
+    # #359: deploy-pages looks the artifact up once, in a listing that can lag
+    # the upload (actions/deploy-pages#451), so the action tries a deploy that
+    # failed before creating a deployment twice more, after 15 s and 60 s, and
+    # names mode all's artifact for the run attempt. This repository has no
+    # Pages site, so configure-pages fails before the real action gets to its
+    # deploy. This job runs a copy of the action instead, with
+    # .github/fixtures/pages-stand-in in place of configure-pages and
+    # deploy-pages. The deploy-pages stand-in follows a plan, one word for each
+    # call: miss fails before creating a deployment, leaving page_url unset;
+    # created-fail sets page_url and then fails; ok succeeds. Each case is a
+    # promise:
+    #   - first: [ok] deploys once, and reports its URL;
+    #   - third: [miss miss ok] waits at least 15 s and then 60 s, and reports
+    #     the third attempt's URL;
+    #   - never: [miss miss miss] fails the step after three attempts, with no
+    #     page-url;
+    #   - created: [created-fail] is not tried again, so nothing deploys twice,
+    #     and fails with no page-url;
+    #   - all: mode all, after a real upload, deploys github-pages-<attempt>,
+    #     which the upload made, on the second attempt. The deploy cases ask
+    #     for github-pages.
+    # The copy goes under a directory whose name starts with a dot, so the
+    # gate does not take it for an action. The real deploy is the canary's.
+    name: 'publish-gh-pages: a deploy that fails before creating a deployment is tried again after 15 s and 60 s, and one that created one is not'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: gate
+    if: needs.gate.outputs.relevant == 'true'
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Copy the action with stand-ins for configure-pages and deploy-pages, and write the plans
+        run: |
+          set -euo pipefail
+          # The copy finds scripts/ beside it, as the action does.
+          mkdir .harness
+          cp -r publish-gh-pages scripts .harness/
+          sed -i -E \
+            -e 's#uses: actions/configure-pages@[^[:space:]]+#uses: ./.github/fixtures/pages-stand-in/configure-pages#' \
+            -e 's#uses: actions/deploy-pages@[^[:space:]]+#uses: ./.github/fixtures/pages-stand-in/deploy-pages#' \
+            .harness/publish-gh-pages/action.yml
+          if grep -nE 'actions/(configure|deploy)-pages@' .harness/publish-gh-pages/action.yml; then
+            echo "::error::the copy still runs the real configure-pages or deploy-pages, above: the rewrite missed a line"
+            exit 1
+          fi
+          grep -q 'uses: ./.github/fixtures/pages-stand-in/deploy-pages' .harness/publish-gh-pages/action.yml \
+            || { echo "::error::the copy runs no deploy-pages stand-in: the rewrite matched nothing"; exit 1; }
+          mkdir harness-site
+          echo '<h1>harness</h1>' > harness-site/index.html
+          for plan in 'first:ok' 'third:miss miss ok' 'never:miss miss miss' 'created:created-fail' 'all:miss ok'; do
+            mkdir -p "$RUNNER_TEMP/pages-stand-in/${plan%%:*}"
+            echo "${plan#*:}" > "$RUNNER_TEMP/pages-stand-in/${plan%%:*}/plan"
+          done
+
+      - name: 'Point the stand-in at the first plan'
+        run: echo "PAGES_STAND_IN=$RUNNER_TEMP/pages-stand-in/first" >> "$GITHUB_ENV"
+      - name: 'first: [ok]'
+        id: first
+        continue-on-error: true
+        uses: ./.harness/publish-gh-pages
+        with:
+          mode: 'deploy'
+
+      - name: 'Point the stand-in at the third plan'
+        run: echo "PAGES_STAND_IN=$RUNNER_TEMP/pages-stand-in/third" >> "$GITHUB_ENV"
+      - name: 'third: [miss miss ok]'
+        id: third
+        continue-on-error: true
+        uses: ./.harness/publish-gh-pages
+        with:
+          mode: 'deploy'
+
+      - name: 'Point the stand-in at the never plan'
+        run: echo "PAGES_STAND_IN=$RUNNER_TEMP/pages-stand-in/never" >> "$GITHUB_ENV"
+      - name: 'never: [miss miss miss]'
+        id: never
+        continue-on-error: true
+        uses: ./.harness/publish-gh-pages
+        with:
+          mode: 'deploy'
+
+      - name: 'Point the stand-in at the created plan'
+        run: echo "PAGES_STAND_IN=$RUNNER_TEMP/pages-stand-in/created" >> "$GITHUB_ENV"
+      - name: 'created: [created-fail]'
+        id: created
+        continue-on-error: true
+        uses: ./.harness/publish-gh-pages
+        with:
+          mode: 'deploy'
+
+      - name: 'Point the stand-in at the all plan'
+        run: echo "PAGES_STAND_IN=$RUNNER_TEMP/pages-stand-in/all" >> "$GITHUB_ENV"
+      - name: 'all: [miss ok], after a real upload'
+        id: all
+        continue-on-error: true
+        uses: ./.harness/publish-gh-pages
+        with:
+          mode: 'all'
+          build-dir: 'harness-site'
+
+      - name: Assert each case deployed as often, as late and under the name its promise says
+        env:
+          RESULTS: |
+            first|${{ steps.first.outcome }}|${{ steps.first.outputs.mode }}|${{ steps.first.outputs.page-url }}
+            third|${{ steps.third.outcome }}|${{ steps.third.outputs.mode }}|${{ steps.third.outputs.page-url }}
+            never|${{ steps.never.outcome }}|${{ steps.never.outputs.mode }}|${{ steps.never.outputs.page-url }}
+            created|${{ steps.created.outcome }}|${{ steps.created.outputs.mode }}|${{ steps.created.outputs.page-url }}
+            all|${{ steps.all.outcome }}|${{ steps.all.outputs.mode }}|${{ steps.all.outputs.page-url }}
+        run: |
+          set -euo pipefail
+          bad=0 n=0
+          url() { echo "https://stand-in.example/attempt-$1/"; }
+          while IFS='|' read -r id outcome mode page_url; do
+            [ -n "$id" ] || continue
+            n=$((n + 1))
+            calls="$RUNNER_TEMP/pages-stand-in/$id/calls"
+            [ -f "$calls" ] || : > "$calls"
+            count=$(wc -l < "$calls" | tr -d ' ')
+            names=$(cut -d' ' -f2 "$calls" | sort -u | paste -sd' ' -)
+            case "$id" in
+              first)   want="success|deploy|$(url 1)|1|github-pages" ;;
+              third)   want="success|deploy|$(url 3)|3|github-pages" ;;
+              never)   want="failure|deploy||3|github-pages" ;;
+              created) want="failure|deploy||1|github-pages" ;;
+              all)     want="success|all|$(url 2)|2|github-pages-$GITHUB_RUN_ATTEMPT" ;;
+            esac
+            got="$outcome|$mode|$page_url|$count|$names"
+            if [ "$got" != "$want" ]; then
+              echo "::error::$id: expected outcome|mode|page-url|calls|names [$want], got [$got]"
+              bad=1
+              continue
+            fi
+            # The waits: 15 s before the second call, and 60 s more before the third.
+            mapfile -t times < <(cut -d' ' -f1 "$calls")
+            for k in 1 2; do
+              [ "$k" -lt "$count" ] || break
+              gap=$(( times[k] - times[k - 1] ))
+              least=$(( k == 1 ? 15000 : 60000 ))
+              if [ "$gap" -lt "$least" ]; then
+                echo "::error::$id: call $((k + 1)) came ${gap} ms after call $k, less than the ${least} ms the action waits"
+                bad=1
+              fi
+            done
+            echo "✓ $id: $got"
+          done <<< "$RESULTS"
+          [ "$n" -eq 5 ] || { echo "::error::expected 5 cases, read $n"; exit 1; }
+          [ "$bad" -eq 0 ]
+          echo "✅ a deploy that failed before creating a deployment was tried again after 15 s and 60 s, one that created a deployment was not, and mode all deployed its own attempt's artifact"
 
   # ==========================================================================
   # restore-gh-pages — a release's site, restored for publish-gh-pages (#27)
@@ -6547,6 +6787,7 @@ jobs:
       - dc-node-minimum
       - publish-release-packaging
       - publish-modes
+      - publish-deploy-retry
       - restore-round-trip
       - restore-refuses
       - preview-cli-install

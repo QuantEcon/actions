@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **`publish-gh-pages`**: a deploy that fails before it has created a deployment is now tried again,
+  after 15 seconds and then after 60. deploy-pages looks the site's artifact up once, in a list of
+  the run's artifacts that can lag the upload by seconds, by 46 in one report upstream
+  (`actions/deploy-pages#451`), and a miss failed the job, which left the site on its previous
+  build and the tag without release assets. A deploy that created a deployment and then failed is
+  not tried again, so nothing deploys twice. When a later attempt succeeds, a warning says which;
+  when none does, the job fails before the release assets, as before, and a deploy that fails
+  before creating a deployment for another reason now fails about 75 seconds later. In `mode: all`
+  the artifact is now named for the run attempt, as `github-pages-1`, not `github-pages`, so that a
+  re-run of the job deploys its own upload, where deploy-pages refused the two artifacts of that
+  name. `upload` and `deploy` keep `github-pages`. No workflow in the QuantEcon organisation reads
+  `mode: all`'s artifact by name. The new harness job `publish-deploy-retry` runs a copy of the
+  action with stand-ins for configure-pages and deploy-pages, since this repository has no Pages
+  site, and checks each case. The harness's downloads of an artifact uploaded earlier in the same
+  job, in `publish-modes`, `build-fail-guard` and `bjc-fail-guard`, which missed the same way, are
+  tried again after the same waits. (#359)
+
 ## [0.22.0] - 2026-11-28
 
 ### Added

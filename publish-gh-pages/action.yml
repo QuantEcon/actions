@@ -69,7 +69,7 @@ outputs:
       The URL of the published site, as GitHub Pages reports it, such as
       `https://<owner>.github.io/<repository>/`, or the custom domain's. Set once the deploy
       succeeds, by `mode: all` or `deploy`.
-    value: ${{ steps.deployment.outputs.page_url }}
+    value: ${{ steps.deploy.outputs.page-url }}
   mode:
     description: >-
       The `mode` the step ran in, set once the inputs have passed the action's checks. Empty when
@@ -128,6 +128,15 @@ runs:
         fi
         echo "mode: $MODE"
         echo "mode=$MODE" >> "$GITHUB_OUTPUT"
+        # The Pages artifact's name. In mode: all it carries the run attempt,
+        # so that a re-run of the job deploys its own upload: deploy-pages
+        # refuses a name that two attempts' uploads share (#359). upload and
+        # deploy keep the name the other job looks for.
+        if [ "$MODE" = all ]; then
+          echo "artifact=github-pages-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+        else
+          echo "artifact=github-pages" >> "$GITHUB_OUTPUT"
+        fi
 
     - name: Prepare build directory
       id: prepare
@@ -179,11 +188,85 @@ runs:
       uses: actions/upload-pages-artifact@v5
       with:
         path: ${{ inputs.build-dir }}
+        name: ${{ steps.check.outputs.artifact }}
 
+    # deploy-pages looks the artifact up once, by name, in a listing that can
+    # lag the upload by seconds, and once by 46 (actions/deploy-pages#451). So
+    # a deploy that fails before it creates a deployment, which is when its
+    # page_url is still empty, is tried again after 15 s and then after 60 s.
+    # One that created a deployment is not, so nothing deploys twice. Take the
+    # retries out once deploy-pages retries long enough itself (the 15 s of
+    # actions/deploy-pages#455 would not have covered 46) or deploys by
+    # artifact id (actions/deploy-pages#399). (#359)
     - name: Deploy to GitHub Pages
       id: deployment
       if: inputs.mode == 'all' || inputs.mode == 'deploy'
+      continue-on-error: true
       uses: actions/deploy-pages@v5
+      with:
+        artifact_name: ${{ steps.check.outputs.artifact }}
+
+    - name: Wait 15 s before deploying again
+      if: steps.deployment.outcome == 'failure' && steps.deployment.outputs.page_url == ''
+      shell: bash
+      run: sleep 15
+
+    - name: Deploy to GitHub Pages, second attempt
+      id: deployment-2
+      if: steps.deployment.outcome == 'failure' && steps.deployment.outputs.page_url == ''
+      continue-on-error: true
+      uses: actions/deploy-pages@v5
+      with:
+        artifact_name: ${{ steps.check.outputs.artifact }}
+
+    - name: Wait 60 s before the last attempt
+      if: steps.deployment-2.outcome == 'failure' && steps.deployment-2.outputs.page_url == ''
+      shell: bash
+      run: sleep 60
+
+    - name: Deploy to GitHub Pages, third attempt
+      id: deployment-3
+      if: steps.deployment-2.outcome == 'failure' && steps.deployment-2.outputs.page_url == ''
+      continue-on-error: true
+      uses: actions/deploy-pages@v5
+      with:
+        artifact_name: ${{ steps.check.outputs.artifact }}
+
+    # Before the release assets, so that a deploy that failed still skips them.
+    - name: Check the deploy
+      id: deploy
+      if: inputs.mode == 'all' || inputs.mode == 'deploy'
+      shell: bash
+      env:
+        OUTCOME_1: ${{ steps.deployment.outcome }}
+        OUTCOME_2: ${{ steps.deployment-2.outcome }}
+        OUTCOME_3: ${{ steps.deployment-3.outcome }}
+        URL_1: ${{ steps.deployment.outputs.page_url }}
+        URL_2: ${{ steps.deployment-2.outputs.page_url }}
+        URL_3: ${{ steps.deployment-3.outputs.page_url }}
+      run: |
+        outcomes=("$OUTCOME_1" "$OUTCOME_2" "$OUTCOME_3")
+        urls=("$URL_1" "$URL_2" "$URL_3")
+        for i in 0 1 2; do
+          [ "${outcomes[$i]}" = success ] || continue
+          if [ "$i" -gt 0 ]; then
+            echo "::warning::The deploy succeeded on attempt $((i + 1)) of 3. Each attempt before it failed before creating a deployment, as its error above says, which is usually the artifact listing lagging the upload: https://github.com/actions/deploy-pages/issues/451"
+          fi
+          echo "page-url=${urls[$i]}" >> "$GITHUB_OUTPUT"
+          exit 0
+        done
+        # None succeeded. The last attempt that ran says why they stopped.
+        for i in 2 1 0; do
+          [ "${outcomes[$i]}" = failure ] || continue
+          if [ -n "${urls[$i]}" ]; then
+            echo "::error::The deploy created a deployment on attempt $((i + 1)), which then failed: see its error above. A deployment that was created is not tried again, so that nothing deploys twice"
+          else
+            echo "::error::The deploy failed on all $((i + 1)) attempts before creating a deployment: see their errors above. If they say no artifact was found, see the manual's Troubleshooting"
+          fi
+          exit 1
+        done
+        echo "::error::The deploy did not run"
+        exit 1
 
     - name: Create release assets
       id: create-assets
@@ -242,7 +325,7 @@ runs:
       env:
         MODE: ${{ inputs.mode }}
         CNAME: ${{ inputs.cname }}
-        PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+        PAGE_URL: ${{ steps.deploy.outputs.page-url }}
         ASSETS_CREATED: ${{ steps.create-assets.outputs.assets-created }}
       run: |
         echo "::group::Deployment Summary"
