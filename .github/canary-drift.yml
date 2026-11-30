@@ -114,4 +114,10 @@ publish.yml:
 
 restore.yml: []
 
-deploy-release.yml: []
+deploy-release.yml:
+  - path: jobs.deploy.with.notebooks-repository
+    value: QuantEcon/test-actions-lecture-intro.notebooks
+    why: The template's notebooks mirror, switched on, so the canary proves it on every release and rollback, into its public companion repository, which holds nothing else.
+  - path: jobs.deploy.secrets
+    value: {notebooks-token: '${{ secrets.QUANTECON_SERVICES_PAT }}'}
+    why: The token the mirror pushes with, the template's commented secrets lines switched on with it.
