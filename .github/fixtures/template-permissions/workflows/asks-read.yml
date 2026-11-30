@@ -1,0 +1,9 @@
+# One job that asks for contents: read alone.
+on: workflow_call
+jobs:
+  reads:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - run: 'true'

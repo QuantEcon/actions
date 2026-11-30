@@ -1,0 +1,7 @@
+on: workflow_dispatch
+permissions:
+  actions: write
+jobs:
+  deploy:
+    name: deploy
+    uses: quantecon/actions/.github/workflows/called.yml@v0
