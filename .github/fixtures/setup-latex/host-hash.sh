@@ -5,8 +5,11 @@
 # scripts/latex-packages.sh prepare makes from every installed package at its
 # version and from apt's architectures. It runs prepare itself, with an empty
 # list and a throwaway cache-version, so the hash is the action's own and
-# cannot drift from it. prepare's only other effect is the empty archive
-# directory, which the action makes again.
+# cannot drift from it.
+#
+# prepare also empties the action's archive directory,
+# /var/cache/quantecon-actions/latex-apt: it makes the directory and deletes
+# any .deb in it. So run this before the action, never after a restore.
 #
 # Two runners of one image can hash differently: GitHub runs each image on
 # more than one cloud, and each cloud's runners carry their own kernel and
@@ -19,14 +22,16 @@ set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
 : > "$tmp/list"
+# prepare's own output goes to stderr, so that its ::error:: lines reach the
+# log, and stdout carries the hash alone.
 LIST_FILE="$tmp/list" CACHE_VERSION=harness GITHUB_OUTPUT="$tmp/out" \
-  bash "$here/../../../scripts/latex-packages.sh" prepare > /dev/null
+  bash "$here/../../../scripts/latex-packages.sh" prepare >&2
 key=$(sed -n 's/^key=//p' "$tmp/out")
 hash=${key##*-}
 if ! [[ "$hash" =~ ^[0-9a-f]{16}$ ]]; then
   echo "::error::latex-packages.sh prepare gave the key [$key], which does not end in a 16-digit host hash" >&2
   exit 1
 fi
-rm -rf "$tmp"
 echo "$hash"

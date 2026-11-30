@@ -2338,8 +2338,12 @@ jobs:
   # either: the image during a runner image rollout, and the packages on one
   # image, since GitHub runs it on Azure and on AWS, each with its own kernel,
   # agents and microcode (#368). The hit job then checks the fallback install
-  # instead, with a notice, rather than fail. latex-hit-other-host makes the
-  # packages differ on purpose, so that path runs on every run.
+  # instead, with a notice and the list of packages that differ, rather than
+  # fail. A host hash that differs while the packages match fails instead:
+  # the key would then depend on something no two runners share. Each seed
+  # records both, with host-hash.sh and host-packages.sh. latex-hit-other-host
+  # makes the packages differ on purpose, so that path runs on every run, and
+  # checks the guard.
 
   latex-seed:
     name: 'setup-latex: a miss downloads, installs, and saves the cache'
@@ -2352,21 +2356,34 @@ jobs:
     outputs:
       image: ${{ steps.image.outputs.image }}
       host-hash: ${{ steps.image.outputs.host-hash }}
+      packages: ${{ steps.image.outputs.packages }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - name: Record the runner image and host hash, and check it has no TeX
+      # Before the action: host-hash.sh empties its archive directory.
+      - name: Record the runner image, host hash and installed packages, and check it has no TeX
         id: image
         run: |
           set -euo pipefail
           echo "image=${ImageOS:-unknown}/${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
-          echo "host-hash=$(bash .github/fixtures/setup-latex/host-hash.sh)" >> "$GITHUB_OUTPUT"
+          hash=$(bash .github/fixtures/setup-latex/host-hash.sh)
+          packages=$(bash .github/fixtures/setup-latex/host-packages.sh "$RUNNER_TEMP/seed-packages.txt")
+          { echo "host-hash=$hash"; echo "packages=$packages"; } >> "$GITHUB_OUTPUT"
           if command -v pdflatex; then
             echo "::error::pdflatex is on the runner image already, so this job cannot tell whether the action installed it"
             exit 1
           fi
+
+      # For the hit jobs' notice, which prints how their packages differ.
+      - name: Upload the seed's installed packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: latex-seed-packages
+          path: ${{ runner.temp }}/seed-packages.txt
+          retention-days: 1
+          if-no-files-found: error
 
       - name: setup-latex, cold
         id: latex
@@ -2426,12 +2443,22 @@ jobs:
         with:
           persist-credentials: false
 
+      # Only for the notice's list of what differs, so a miss here is not a
+      # failure: the comparison itself uses the seed's outputs.
+      - name: Download the seed's installed packages
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: latex-seed-packages
+          path: ${{ runner.temp }}/seed
+
       - name: On the seed's image and packages, put a refusing stand-in in front of every mirror
         id: offline
         env:
           SEED_IMAGE: ${{ needs.latex-seed.outputs.image }}
           SEED_HOST_HASH: ${{ needs.latex-seed.outputs.host-hash }}
-        run: bash .github/fixtures/setup-latex/refuse-mirrors.sh "$SEED_IMAGE" "$SEED_HOST_HASH"
+          SEED_PACKAGES: ${{ needs.latex-seed.outputs.packages }}
+        run: bash .github/fixtures/setup-latex/refuse-mirrors.sh "$SEED_IMAGE" "$SEED_HOST_HASH" "$SEED_PACKAGES" "$RUNNER_TEMP/seed/seed-packages.txt"
 
       - name: setup-latex, warm
         id: latex
@@ -2471,7 +2498,10 @@ jobs:
     # it installs a package of its own, built here, with no download, which
     # changes the host hash and nothing else. refuse-mirrors.sh must then see
     # the difference, and the action restore the seed's archives through the
-    # fallback and install working TeX.
+    # fallback and install working TeX. First, before the package is
+    # installed, it checks refuse-mirrors.sh's guard: a host hash that differs
+    # while the packages match must fail, since the key would then depend on
+    # something no two runners share.
     name: 'setup-latex: on a runner with other packages installed, the hit test checks the fallback install'
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -2482,6 +2512,23 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+
+      - name: The guard, with this runner's packages and another host hash, must fail
+        run: |
+          set -euo pipefail
+          packages=$(bash .github/fixtures/setup-latex/host-packages.sh "$RUNNER_TEMP/own-packages.txt")
+          image="${ImageOS:-unknown}/${ImageVersion:-unknown}"
+          # Its own output file and log, so neither its outputs nor its
+          # expected error reach this job's.
+          if GITHUB_OUTPUT="$RUNNER_TEMP/guard.out" bash .github/fixtures/setup-latex/refuse-mirrors.sh \
+              "$image" 0000000000000000 "$packages" > "$RUNNER_TEMP/guard.log" 2>&1; then
+            sed 's/::/: :/' "$RUNNER_TEMP/guard.log"
+            echo "::error::refuse-mirrors.sh passed a host hash that differs from the seed's though the packages match: a key that varies by machine would pass the hit jobs unnoticed"
+            exit 1
+          fi
+          grep -q 'the key depends on something other than the installed packages' "$RUNNER_TEMP/guard.log" \
+            || { sed 's/::/: :/' "$RUNNER_TEMP/guard.log"; echo "::error::refuse-mirrors.sh failed, but not on the guard (its output is above)"; exit 1; }
+          echo "✅ the guard: another host hash with the same packages fails"
 
       - name: Install a package of this job's own, so its host hash differs from the seed's
         run: |
@@ -2495,12 +2542,22 @@ jobs:
           sudo dpkg -i "$pkg.deb" > /dev/null
           dpkg-query -W harness-host-marker
 
+      # Only for the notice's list of what differs, so a miss here is not a
+      # failure: the comparison itself uses the seed's outputs.
+      - name: Download the seed's installed packages
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: latex-seed-packages
+          path: ${{ runner.temp }}/seed
+
       - name: Compare with the seed's image and packages
         id: offline
         env:
           SEED_IMAGE: ${{ needs.latex-seed.outputs.image }}
           SEED_HOST_HASH: ${{ needs.latex-seed.outputs.host-hash }}
-        run: bash .github/fixtures/setup-latex/refuse-mirrors.sh "$SEED_IMAGE" "$SEED_HOST_HASH"
+          SEED_PACKAGES: ${{ needs.latex-seed.outputs.packages }}
+        run: bash .github/fixtures/setup-latex/refuse-mirrors.sh "$SEED_IMAGE" "$SEED_HOST_HASH" "$SEED_PACKAGES" "$RUNNER_TEMP/seed/seed-packages.txt"
 
       - name: setup-latex, warm, on a host unlike the seed's
         id: latex
@@ -2512,10 +2569,17 @@ jobs:
       - name: Assert the difference was seen, a fallback restore, and a working pdflatex
         env:
           SAME: ${{ steps.offline.outputs.same }}
+          WHY: ${{ steps.offline.outputs.why }}
           CACHE_HIT: ${{ steps.latex.outputs.cache-hit }}
         run: |
           set -euo pipefail
           [ "$SAME" = false ] || { echo "::error::refuse-mirrors.sh took this runner for the seed's, though a package the seed lacks is installed: the hit jobs would expect an exact hit that cannot happen (#368)"; exit 1; }
+          # On another image, as in a rollout, the host comparison is not reached.
+          if [ "$WHY" = image ]; then
+            echo "::notice::this job ran on another image than the seed, so it checked the image comparison, not the host one"
+          else
+            [ "$WHY" = host ] || { echo "::error::refuse-mirrors.sh said same=false for [$WHY], not for the host's packages"; exit 1; }
+          fi
           [ "$CACHE_HIT" = false ] || { echo "::error::cache-hit: expected [false], a fallback restore of the seed's cache, got [$CACHE_HIT]"; exit 1; }
           bash .github/fixtures/setup-latex/check-tex.sh texlive-latex-base
           echo "✅ the other packages were seen, and a fallback restore of the seed's archives installed working TeX"
@@ -2778,24 +2842,37 @@ jobs:
     outputs:
       image: ${{ steps.image.outputs.image }}
       host-hash: ${{ steps.image.outputs.host-hash }}
+      packages: ${{ steps.image.outputs.packages }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
       # setup-environment installs nothing through apt before its LaTeX
-      # step, so the host hash here is the one its key ends in.
-      - name: Record the runner image and host hash, check it has no TeX, and write the list
+      # step, so the host hash here is the one its key ends in. Before the
+      # action: host-hash.sh empties its archive directory.
+      - name: Record the runner image, host hash and installed packages, check it has no TeX, and write the list
         id: image
         run: |
           set -euo pipefail
           echo "image=${ImageOS:-unknown}/${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
-          echo "host-hash=$(bash .github/fixtures/setup-latex/host-hash.sh)" >> "$GITHUB_OUTPUT"
+          hash=$(bash .github/fixtures/setup-latex/host-hash.sh)
+          packages=$(bash .github/fixtures/setup-latex/host-packages.sh "$RUNNER_TEMP/seed-packages.txt")
+          { echo "host-hash=$hash"; echo "packages=$packages"; } >> "$GITHUB_OUTPUT"
           if command -v pdflatex; then
             echo "::error::pdflatex is on the runner image already, so this job cannot tell whether the action installed it"
             exit 1
           fi
           printf 'texlive-latex-base   # one package, with TeX triggers\n' > harness-latex.txt
+
+      # For the hit jobs' notice, which prints how their packages differ.
+      - name: Upload the seed's installed packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: env-latex-seed-packages
+          path: ${{ runner.temp }}/seed-packages.txt
+          retention-days: 1
+          if-no-files-found: error
 
       - name: setup-environment with install-latex, cold
         id: setup
@@ -2827,14 +2904,24 @@ jobs:
         with:
           persist-credentials: false
 
+      # Only for the notice's list of what differs, so a miss here is not a
+      # failure: the comparison itself uses the seed's outputs.
+      - name: Download the seed's installed packages
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: env-latex-seed-packages
+          path: ${{ runner.temp }}/seed
+
       - name: On the seed's image and packages, put a refusing stand-in in front of every mirror
         id: offline
         env:
           SEED_IMAGE: ${{ needs.env-latex-seed.outputs.image }}
           SEED_HOST_HASH: ${{ needs.env-latex-seed.outputs.host-hash }}
+          SEED_PACKAGES: ${{ needs.env-latex-seed.outputs.packages }}
         run: |
           printf 'texlive-latex-base   # one package, with TeX triggers\n' > harness-latex.txt
-          bash .github/fixtures/setup-latex/refuse-mirrors.sh "$SEED_IMAGE" "$SEED_HOST_HASH"
+          bash .github/fixtures/setup-latex/refuse-mirrors.sh "$SEED_IMAGE" "$SEED_HOST_HASH" "$SEED_PACKAGES" "$RUNNER_TEMP/seed/seed-packages.txt"
 
       - name: setup-environment with install-latex, warm
         id: setup
