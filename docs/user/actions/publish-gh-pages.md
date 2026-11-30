@@ -321,6 +321,8 @@ A repository that publishes by pushing to a branch, with peaceiris/actions-gh-pa
 
 **A warning that `The site deployed, on attempt 2 of 3`, or 3 of 3.** The site is published, and there is nothing to do. The earlier attempts failed before creating a deployment, usually because the run's list of artifacts had not yet caught up with the upload. Their error annotations stay in the log, and need no action.
 
+**The run is green, but the site still shows the earlier build, after a tag at a commit already deployed.** GitHub Pages can drop a deploy from a tag at a commit it has already deployed: deploy-pages reports success, and the site stays as it was ([#379](https://github.com/QuantEcon/actions/issues/379), `actions/deploy-pages#383`). Tagging a commit again to rebuild the site is the usual way to meet it. To rebuild, put a new commit on the default branch (`git commit --allow-empty` makes one with no changes) and tag that. A workflow whose deploy also runs on `workflow_dispatch` can instead be dispatched on the default branch, which deploys; that run skips the release assets, which the tag's run has already made.
+
 **`❌ Error: Build directory not found: …`.** `build-dir` is wrong, or the build did not run. Pass `build-lectures`' `build-path` output. In a release job, check the artifact's download `path`.
 
 **`Get Pages site failed`, from configure-pages.** GitHub Pages is not enabled with the GitHub Actions source. Set **Settings**, **Pages**, **Source** to **GitHub Actions**.
