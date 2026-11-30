@@ -26,6 +26,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The harness's downloads of an artifact uploaded earlier in the same job, in `publish-modes`,
   `build-fail-guard` and `bjc-fail-guard`, which missed the same way, are tried again after the same
   waits. (#359)
+- **`restore-gh-pages`**: when a release's archive holds something other than files and
+  directories, such as a symlink, the names the action lists before it fails are now each printed
+  after a `-`, so that none can start a workflow command. They were printed after two spaces alone,
+  which did not stop one: the runner trims leading whitespace before it looks for `::`, and the
+  escaping leaves `:` as it is, so a name that started with `::` was read as a command. Such an
+  archive has already matched the release's checksum, and the job fails straight after the list.
+  The harness's `restore-refuses` job now packs a symlink named `::warning::harness-362` and checks
+  how its line was printed. (#362)
 
 ## [0.22.0] - 2026-11-28
 

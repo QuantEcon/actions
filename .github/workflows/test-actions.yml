@@ -211,13 +211,14 @@ jobs:
               ;;
           esac
 
+          # Each path after '  - ', as restore-gh-pages lists names (#362).
           echo "Changed files ($(wc -l < "$FILES")):"
-          sed 's/^/  /' "$FILES"
+          sed 's/^/  - /' "$FILES"
 
           if grep -Evq "$IGNORED" "$FILES"; then
             echo "relevant=true" >> "$GITHUB_OUTPUT"
             echo "these changed paths are not provably irrelevant:"
-            grep -Ev "$IGNORED" "$FILES" | sed 's/^/  /'
+            grep -Ev "$IGNORED" "$FILES" | sed 's/^/  - /'
           else
             echo "relevant=false" >> "$GITHUB_OUTPUT"
             echo "every changed path is on the ignore list — the harness does not apply"
@@ -5416,8 +5417,10 @@ jobs:
     # release, no archive, two archives with asset-name empty, an asset-name
     # the release does not hold, no checksum, a checksum that names another
     # file, an archive changed after its checksum was made, an archive that
-    # holds a symlink, and one that holds a path through '..'. None may leave
-    # a site behind, and the '..' case may write nothing outside it. The good
+    # holds symlinks, and one that holds a path through '..'. None may leave
+    # a site behind, and the '..' case may write nothing outside it. One of
+    # the symlinks is named ::warning::harness-362, and the action's list of
+    # them must print it so that it starts no workflow command (#362). The good
     # release, last, must restore: it shows the cases fail on their one
     # difference, not on the job's setup.
     name: 'restore-gh-pages: a bad input, release, checksum or archive fails before any site is restored'
@@ -5463,6 +5466,9 @@ jobs:
           mkdir -p "$linked"
           cp "$site/index.html" "$linked/"
           ln -s /etc/hostname "$linked/hostname"
+          # #362: a name the runner would take for a workflow command, were it
+          # printed as it is, or after spaces alone.
+          ln -s index.html "$linked/::warning::harness-362"
           pack publish-symlink harness-html "$linked"
           # tar will not pack a path through '..', so Python does, and the
           # checksum matches, so that only the extract can refuse it.
@@ -5640,6 +5646,23 @@ jobs:
           [ -z "$left" ] || fail "a refused case left a site behind: $left"
           escaped=$(find "$RUNNER_TEMP" -name escaped.html)
           [ -z "$escaped" ] || fail "the '..' case wrote $escaped"
+
+          # #362: the symlink case's list of names, as the action printed it.
+          # Each name is escaped, which leaves these two as they are, and
+          # follows '  - ', so that no line starts a workflow command: the
+          # runner trims leading whitespace before it looks for '::'.
+          find "$RUNNER_TEMP" -mindepth 2 -maxdepth 2 -path "$RUNNER_TEMP/restore-gh-pages.*/listed" > "$RUNNER_TEMP/lists"
+          if [ "$(wc -l < "$RUNNER_TEMP/lists")" -ne 1 ]; then
+            fail "expected one list of names, the symlink case's, found $(wc -l < "$RUNNER_TEMP/lists")"
+          else
+            listed=$(cat "$RUNNER_TEMP/lists")
+            if [ "$(wc -l < "$listed")" -ne 2 ] || ! grep -qxF '  - hostname' "$listed" \
+                || ! grep -qxF '  - ::warning::harness-362' "$listed"; then
+              fail "symlink: listed [$(paste -sd'|' "$listed")], expected [  - hostname|  - ::warning::harness-362], in either order"
+            else
+              echo "✓ symlink: each name listed after '  - '"
+            fi
+          fi
 
           [ "$bad" -eq 0 ]
           echo "✅ every bad input, release, checksum and archive was refused with nothing restored, and the good release restored"
