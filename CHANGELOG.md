@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`publish-gh-pages`: `release-repository` and `release-tag`**, for `mode: release`: attach the
+  site to a new release in another repository, for a lecture series whose site is built elsewhere
+  (QuantEcon/project-monorepo#78). The action creates `release-tag` in `release-repository` at the
+  head of its default branch, and fails if the tag is there already, so a publish never moves a
+  tag or adds to another's release. It then creates the tag's release with gh, which publishes it
+  only once the archive, checksum and manifest are attached, so a `release: published` workflow
+  there, such as `deploy-release`, finds them. If the release cannot be made once the tag is, gh
+  deletes its draft and the action deletes the tag, unless a release of it is still there, so a
+  re-run can take the same tag. The run need not be triggered by a tag. Creating the tag is a push
+  there, which starts that repository's workflows on such tags, so a series' own `publish.yml` on
+  `publish*` tags must be disabled first; the manual says so. The token is `github-token`, which
+  must be able to write that repository's contents, and the runner needs gh. `asset-name` then
+  defaults from that repository's name. The manifest's `commit` and `repository` stay the run's,
+  the build's source; `repository`'s meaning is unchanged, and the manual now says it is the
+  repository the run built. Both inputs are empty by default, and then nothing changes, except that
+  the release-assets step now gets only whether a token was given, not the token. Either input
+  alone, either with another `mode`, an owner that is not a GitHub login, a tag git refuses or
+  `restore-gh-pages` cannot read, or an empty `github-token` fails the job before anything runs. A
+  harness job, `publish-release-repository`, checks the tag, the release, a failed release with
+  and without gh's cleanup, a re-run under the same tag, and the refusals, against a stand-in
+  `gh`. (#354)
+
 ### Changed
 - ⚠️ **BREAKING** **`deploy-release`**: a release now deploys through a run of its own, and every
   deploy is read back from the site. deploy-pages names a Pages deployment after the run's commit,
@@ -46,6 +69,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The harness's downloads of an artifact uploaded earlier in the same job, in `publish-modes`,
   `build-fail-guard` and `bjc-fail-guard`, which missed the same way, are tried again after the same
   waits. (#359)
+- **`restore-gh-pages`**: when a release's archive holds something other than files and
+  directories, such as a symlink, the names the action lists before it fails are now each printed
+  after a `-`, so that none can start a workflow command. They were printed after two spaces alone,
+  which did not stop one: the runner trims leading whitespace before it looks for `::`, and the
+  escaping leaves `:` as it is, so a name that started with `::` was read as a command. Such an
+  archive has already matched the release's checksum, and the job fails straight after the list.
+  The harness's `restore-refuses` job now packs a symlink named `::warning::harness-362` and checks
+  how its line was printed. (#362)
 
 ## [0.22.0] - 2026-11-28
 
