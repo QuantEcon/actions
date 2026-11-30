@@ -6302,6 +6302,7 @@ jobs:
       - name: The notebooks job, against a local bare repository
         run: |
           set -euo pipefail
+          unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
           bad=0
           fail() { echo "::error::$*"; bad=1; }
           dr="$RUNNER_TEMP/dr" srv="$RUNNER_TEMP/srv"
@@ -6323,7 +6324,7 @@ jobs:
           logged() { grep -qF -- "$2" "$RUNNER_TEMP/nb-cases/$1/log"; }
           show() { sed 's/::/: :/' "$RUNNER_TEMP/nb-cases/$1/log"; }
           files() { git -C "$srv/$1.git" ls-tree -r --name-only main | LC_ALL=C sort | paste -sd' ' -; }
-          head_of() { git -C "$srv/$1.git" rev-parse main; }
+          head_of() { git -C "$srv/$1.git" rev-parse -q --verify main || true; }
           # commit_to REPO FILE: a commit from outside the workflow, as a
           # person or another tool would push it, from a clone of its own.
           commit_to() {
@@ -6367,9 +6368,13 @@ jobs:
           [ "$(status first-push)" = 0 ] || { show first-push; fail "first-push: the push failed"; }
           got=$(files QuantEcon/x.notebooks 2> /dev/null || true)
           [ "$got" = "README.md a.ipynb sub/c.ipynb" ] || fail "first: main holds [$got], not [README.md a.ipynb sub/c.ipynb]"
-          who=$(git -C "$srv/QuantEcon/x.notebooks.git" log -1 --format='%an|%s' main 2> /dev/null || true)
-          [ "$who" = "github-actions[bot]|Notebooks of publish-harness, built from commit 0123456" ] || fail "first: the commit is [$who]"
-          if grep -qF harness-secret "$(output first dir)/.git/config"; then fail "first: the token is in the clone's .git/config"; fi
+          bot='github-actions[bot]|41898282+github-actions[bot]@users.noreply.github.com'
+          who=$(git -C "$srv/QuantEcon/x.notebooks.git" log -1 --format='%an|%ae|%cn|%ce|%s' main 2> /dev/null || true)
+          [ "$who" = "$bot|$bot|Notebooks of publish-harness, built from commit 0123456" ] || fail "first: the commit is [$who]"
+          # The token, or a header holding it as actions/checkout writes one.
+          if grep -qiF -e harness-secret -e "$(printf x-access-token:harness-secret | base64 -w0)" -e extraheader "$(output first dir)/.git/config"; then
+            fail "first: the token, or a header holding it, is in the clone's .git/config"
+          fi
 
           # (c) The same tag again: nothing to push.
           step again notebooks.mirror.sh REPOSITORY=QuantEcon/x.notebooks SITE="$site" "${mirror_env[@]}"
