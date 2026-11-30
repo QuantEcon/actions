@@ -5097,6 +5097,17 @@ jobs:
           build-dir: 'harness-site'
           asset-name: 'harness\html'
 
+      # Refused in every mode (#379). In mode deploy, not upload: an action
+      # that took the value would deploy, and fail at configure-pages with
+      # its mode set, rather than upload and take the good upload's name.
+      - name: 'refused: a verify-deploy that is neither true nor false'
+        id: bad-verify
+        continue-on-error: true
+        uses: ./publish-gh-pages
+        with:
+          mode: 'deploy'
+          verify-deploy: 'maybe'
+
       - name: 'mode upload'
         id: upload
         continue-on-error: true
@@ -5163,6 +5174,7 @@ jobs:
             refused|upload-release|${{ steps.upload-release.outcome }}|${{ steps.upload-release.outputs.mode }}|${{ steps.upload-release.outputs.page-url }}
             refused|release-nodir|${{ steps.release-nodir.outcome }}|${{ steps.release-nodir.outputs.mode }}|${{ steps.release-nodir.outputs.page-url }}
             refused|bad-asset-name|${{ steps.bad-asset-name.outcome }}|${{ steps.bad-asset-name.outputs.mode }}|${{ steps.bad-asset-name.outputs.page-url }}
+            refused|bad-verify|${{ steps.bad-verify.outcome }}|${{ steps.bad-verify.outputs.mode }}|${{ steps.bad-verify.outputs.page-url }}
             upload|upload|${{ steps.upload.outcome }}|${{ steps.upload.outputs.mode }}|${{ steps.upload.outputs.page-url }}
             release|release|${{ steps.release.outcome }}|${{ steps.release.outputs.mode }}|${{ steps.release.outputs.page-url }}
         run: |
@@ -5185,7 +5197,7 @@ jobs:
               echo "✓ $id: outcome=$outcome mode=${mode:-(refused before anything ran)}"
             fi
           done <<< "$RESULTS"
-          [ "$n" -eq 10 ] || { echo "::error::expected 10 cases, read $n"; exit 1; }
+          [ "$n" -eq 11 ] || { echo "::error::expected 11 cases, read $n"; exit 1; }
 
           [ "$DOWNLOADED" = true ] \
             || { echo "::error::no github-pages artifact to download in three attempts, so mode upload uploaded nothing"; exit 1; }
@@ -5220,6 +5232,13 @@ jobs:
     #   - all: mode all, after a real upload, deploys github-pages-<attempt> on
     #     the second attempt, and the job then downloads that name, so the
     #     upload must have used it too. The deploy cases ask for github-pages.
+    #     Its deploy lands: the stand-in extracts the real upload's tar into a
+    #     directory a local web server serves, and reports that as page_url,
+    #     so the action's read-back (#379) must find its marker there. So the
+    #     real upload must carry the marker, whose name cannot start with a
+    #     dot, and build-dir must not keep it. It is the run's one real mode
+    #     all upload: publish-readback tests the read-back with a stand-in
+    #     upload, since a second upload under github-pages-<attempt> fails.
     # The copy goes under a directory whose name starts with a dot, so the
     # gate does not take it for an action. The real deploy is the canary's.
     # Expect ::warning:: and ::error:: annotations from the action's "Check
@@ -5259,6 +5278,11 @@ jobs:
             mkdir -p "$RUNNER_TEMP/pages-stand-in/${plan%%:*}"
             echo "${plan#*:}" > "$RUNNER_TEMP/pages-stand-in/${plan%%:*}/plan"
           done
+          # The all case's site, served for its read-back, until the job ends.
+          mkdir -p "$RUNNER_TEMP/served"
+          nohup python3 -u -m http.server 8472 --bind 127.0.0.1 --directory "$RUNNER_TEMP/served" > "$RUNNER_TEMP/http.log" 2>&1 &
+          for _ in $(seq 50); do curl -s -o /dev/null http://127.0.0.1:8472/ && break; sleep 0.2; done
+          curl -s -o /dev/null http://127.0.0.1:8472/ || { cat "$RUNNER_TEMP/http.log"; echo "::error::the local web server did not start"; exit 1; }
 
       - name: 'Point the stand-in at the first plan'
         run: echo "PAGES_STAND_IN=$RUNNER_TEMP/pages-stand-in/first" >> "$GITHUB_ENV"
@@ -5305,8 +5329,13 @@ jobs:
         with:
           mode: 'deploy'
 
-      - name: 'Point the stand-in at the all plan'
-        run: echo "PAGES_STAND_IN=$RUNNER_TEMP/pages-stand-in/all" >> "$GITHUB_ENV"
+      - name: 'Point the stand-in at the all plan, served'
+        run: |
+          {
+            echo "PAGES_STAND_IN=$RUNNER_TEMP/pages-stand-in/all"
+            echo "PAGES_STAND_IN_SERVE=$RUNNER_TEMP/served/all"
+            echo "PAGES_STAND_IN_URL=http://127.0.0.1:8472/all/"
+          } >> "$GITHUB_ENV"
       - name: 'all: [miss ok], after a real upload'
         id: all
         continue-on-error: true
@@ -5378,7 +5407,7 @@ jobs:
               never)   want="failure|deploy||3|github-pages" ;;
               created) want="failure|deploy||1|github-pages" ;;
               created2) want="failure|deploy||2|github-pages" ;;
-              all)     want="success|all|$(url 2)|2|github-pages-$GITHUB_RUN_ATTEMPT" ;;
+              all)     want="success|all|http://127.0.0.1:8472/all/|2|github-pages-$GITHUB_RUN_ATTEMPT" ;;
             esac
             got="$outcome|$mode|$page_url|$count|$names"
             if [ "$got" != "$want" ]; then
@@ -5410,8 +5439,370 @@ jobs:
           else
             echo "✓ all: the upload is github-pages-$GITHUB_RUN_ATTEMPT, the name the deploy asked for"
           fi
+          # The read-back's marker (#379): in the real upload, served, read
+          # back on its first try, and gone from build-dir.
+          marker="publish-gh-pages-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          if [ "$DOWNLOADED" = true ] && ! tar -tf "$RUNNER_TEMP/all-upload/artifact.tar" | grep -qx "./$marker/1.txt"; then
+            echo "::error::all: the github-pages-$GITHUB_RUN_ATTEMPT artifact holds no ./$marker/1.txt, so the real upload did not carry the read-back's marker"
+            bad=1
+          fi
+          if ! grep -q "GET /all/$marker/1.txt HTTP/1.[01]\" 200" "$RUNNER_TEMP/http.log"; then
+            echo "::error::all: the read-back did not fetch /all/$marker/1.txt, and find it served. The server's log:"
+            cat "$RUNNER_TEMP/http.log"
+            bad=1
+          fi
+          if [ -e "harness-site/$marker" ]; then
+            echo "::error::all: build-dir still holds $marker after the action"
+            bad=1
+          fi
           [ "$bad" -eq 0 ]
-          echo "✅ a deploy that failed before creating a deployment was tried again after 15 s and 60 s, one that created a deployment was not, and mode all deployed its own attempt's artifact"
+          echo "✅ a deploy that failed before creating a deployment was tried again after 15 s and 60 s, one that created a deployment was not, and mode all deployed its own attempt's artifact, carrying a marker that was read back and is gone from build-dir"
+
+  publish-readback:
+    # #379: GitHub Pages can drop a deploy at a commit it already serves, and
+    # report it a success. So in mode all the action reads its deploy back:
+    # before the upload it writes a directory of marker files,
+    # publish-gh-pages-<run>-<attempt>/ holding 1.txt to 12.txt, into
+    # build-dir, and takes it out again after; after the release assets, try
+    # n fetches n.txt from page_url, a path no earlier try asked for, since
+    # the Pages CDN caches a 404. Only a 404 as the last answer is a drop;
+    # anything else is a site that could not be read. This job runs a copy of
+    # the action with .github/fixtures/pages-stand-in in place of
+    # configure-pages, upload-pages-artifact, deploy-pages and
+    # action-gh-release, against a local web server. The upload stand-in makes
+    # the real one's tar and uploads nothing, since publish-deploy-retry's all
+    # case is the run's one real mode all upload. In the copy, the marker holds
+    # 6 files, and the read-back waits 1 s, not 10, under a deadline of 8 s,
+    # not 120; the release step reads a harness tag, since no pull request run
+    # is triggered by one. Each rewrite must match. A local server caches
+    # nothing, so no case shows the cached 404; each shows instead, from the
+    # server's log, that no path was asked for twice. Through the action:
+    #   - dropped: [drop], the site an earlier deploy's: fails, after six
+    #     tries, n.txt for each n, and the upload carried the marker;
+    #   - late: [late], the site served 3 s after the deploy: passes, on a
+    #     try after one that was answered 404;
+    #   - upload-fails: the upload fails: no read-back;
+    #   - opt-out: [drop], verify-deploy 'false': passes, with no marker
+    #     uploaded and no read-back;
+    #   - release: [drop], create-release-assets 'true', on the harness tag:
+    #     fails, after its six tries, with the release's three files attached,
+    #     its archive holding no marker and its manifest counting the site
+    #     alone;
+    # and build-dir is as it was after every case. Then the read-back's
+    # script on its own, from the copy, for its errors, which an action
+    # step's log keeps from the steps after it: a 404 names #379 and the
+    # recovery, and the release when assets were made; another body, a
+    # closed port and a server that never answers each give the
+    # could-not-be-read error, the last by the deadline, and none prints the
+    # body; no curl and no page URL each fail; a served marker passes.
+    # Expect ::error:: annotations in this job's log from the cases that must
+    # fail: the assert steps decide the job.
+    name: 'publish-gh-pages: mode all reads its deploy back, fails on a dropped one after the release assets, and leaves no marker in build-dir'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: gate
+    if: needs.gate.outputs.relevant == 'true'
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Copy the action with stand-ins, write the plans, and serve the sites
+        run: |
+          set -euo pipefail
+          # The copy finds scripts/ beside it, as the action does.
+          mkdir .harness
+          cp -r publish-gh-pages scripts .harness/
+          python3 - .harness/publish-gh-pages/action.yml <<'PY'
+          import re, sys
+          path = sys.argv[1]
+          text = open(path).read()
+          fx = 'uses: ./.github/fixtures/pages-stand-in/'
+          rewrites = [
+              (r'uses: actions/configure-pages@\S+', fx + 'configure-pages'),
+              (r'uses: actions/upload-pages-artifact@\S+', fx + 'upload-pages-artifact'),
+              (r'uses: actions/deploy-pages@\S+', fx + 'deploy-pages'),
+              (r'uses: softprops/action-gh-release@\S+[^\n]*', fx + 'action-gh-release'),
+              (r'\btries=12\n', 'tries=6\n'),
+              (r'\bwait=10 deadline=120\n', 'wait=1 deadline=8\n'),
+              (r'"\$GITHUB_REF_TYPE" != "tag"', '"$HARNESS_REF_TYPE" != "tag"'),
+              (r'\bTAG=\$GITHUB_REF_NAME\n', 'TAG=$HARNESS_REF_NAME\n'),
+          ]
+          bad = False
+          for pattern, replacement in rewrites:
+              text, n = re.subn(pattern, lambda m: replacement, text)
+              print(f'{n} x {pattern}')
+              if n == 0:
+                  print(f'::error::the copy has nothing matching [{pattern}] to rewrite')
+                  bad = True
+          if re.search(r'uses: (actions/(configure|upload|deploy)-pages|softprops/action-gh-release)', text):
+              print('::error::the copy still runs a real Pages or release action: a rewrite missed a line')
+              bad = True
+          open(path, 'w').write(text)
+          sys.exit(1 if bad else 0)
+          PY
+
+          # The site: two files, so the manifest's count is plain.
+          mkdir -p readback-site/_static
+          echo '<h1>readback</h1>' > readback-site/index.html
+          echo 'body {}' > readback-site/_static/site.css
+          find readback-site | sort > "$RUNNER_TEMP/site-before"
+
+          r="$RUNNER_TEMP/readback"
+          for plan in 'dropped:drop' 'late:late' 'upload-fails:ok' 'opt-out:drop' 'release:drop'; do
+            c=${plan%%:*}
+            mkdir -p "$r/plans/$c" "$r/served/$c"
+            echo "${plan#*:}" > "$r/plans/$c/plan"
+            # The site as Pages served it before this deploy.
+            echo '<h1>an earlier deploy</h1>' > "$r/served/$c/index.html"
+          done
+          echo fail > "$r/plans/upload-fails/upload"
+          { echo "HARNESS_REF_TYPE=tag"; echo "HARNESS_REF_NAME=publish-harness-379"; } >> "$GITHUB_ENV"
+          # point CASE: the stand-ins' plan, served directory and page_url.
+          cat > .harness/point.sh <<'SH'
+          r="$RUNNER_TEMP/readback"
+          { echo "PAGES_STAND_IN=$r/plans/$1"; echo "PAGES_STAND_IN_SERVE=$r/served/$1"; echo "PAGES_STAND_IN_URL=http://127.0.0.1:8473/$1/"; } >> "$GITHUB_ENV"
+          SH
+
+          # The sites, and a server that takes connections and never answers,
+          # until the job ends.
+          nohup python3 -u -m http.server 8473 --bind 127.0.0.1 --directory "$r/served" > "$r/http.log" 2>&1 &
+          nohup python3 -u -c '
+          import socket
+          s = socket.socket()
+          s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+          s.bind(("127.0.0.1", 8474))
+          s.listen(16)
+          held = []
+          while True:
+              held.append(s.accept())
+          ' > "$r/hang.log" 2>&1 &
+          up=false
+          for _ in $(seq 50); do
+            if curl -s -o /dev/null http://127.0.0.1:8473/ && (exec 3<> /dev/tcp/127.0.0.1/8474) 2> /dev/null; then up=true; break; fi
+            sleep 0.2
+          done
+          [ "$up" = true ] || { cat "$r/http.log" "$r/hang.log"; echo "::error::the local servers did not start"; exit 1; }
+
+      - name: 'Point the stand-ins at dropped'
+        run: bash .harness/point.sh dropped
+      - name: 'dropped: [drop]'
+        id: dropped
+        continue-on-error: true
+        uses: ./.harness/publish-gh-pages
+        with:
+          build-dir: 'readback-site'
+
+      - name: 'Point the stand-ins at late'
+        run: bash .harness/point.sh late
+      - name: 'late: [late]'
+        id: late
+        continue-on-error: true
+        uses: ./.harness/publish-gh-pages
+        with:
+          build-dir: 'readback-site'
+
+      - name: 'Point the stand-ins at upload-fails'
+        run: bash .harness/point.sh upload-fails
+      - name: 'upload-fails: the upload fails'
+        id: upload-fails
+        continue-on-error: true
+        uses: ./.harness/publish-gh-pages
+        with:
+          build-dir: 'readback-site'
+
+      - name: 'Point the stand-ins at opt-out'
+        run: bash .harness/point.sh opt-out
+      - name: "opt-out: [drop], verify-deploy 'false'"
+        id: opt-out
+        continue-on-error: true
+        uses: ./.harness/publish-gh-pages
+        with:
+          build-dir: 'readback-site'
+          verify-deploy: 'false'
+
+      - name: 'Point the stand-ins at release'
+        run: bash .harness/point.sh release
+      - name: 'release: [drop], with release assets, on the harness tag'
+        id: release
+        continue-on-error: true
+        uses: ./.harness/publish-gh-pages
+        with:
+          build-dir: 'readback-site'
+          create-release-assets: 'true'
+          asset-name: 'harness-html'
+          github-token: 'harness-token'
+
+      - name: Assert each case read back as its plan says, and left build-dir as it was
+        env:
+          RESULTS: |
+            dropped|${{ steps.dropped.outcome }}|${{ steps.dropped.outputs.mode }}|${{ steps.dropped.outputs.page-url }}
+            late|${{ steps.late.outcome }}|${{ steps.late.outputs.mode }}|${{ steps.late.outputs.page-url }}
+            upload-fails|${{ steps.upload-fails.outcome }}|${{ steps.upload-fails.outputs.mode }}|${{ steps.upload-fails.outputs.page-url }}
+            opt-out|${{ steps.opt-out.outcome }}|${{ steps.opt-out.outputs.mode }}|${{ steps.opt-out.outputs.page-url }}
+            release|${{ steps.release.outcome }}|${{ steps.release.outputs.mode }}|${{ steps.release.outputs.page-url }}
+        run: |
+          set -euo pipefail
+          bad=0 n=0
+          fail() { echo "::error::$*"; bad=1; }
+          r="$RUNNER_TEMP/readback" marker="publish-gh-pages-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          # asked CASE: each request the read-back made in CASE's directory,
+          # as "<path> <status>", in order.
+          asked() { sed -nE "s#^.*\"GET (/$1/[^ ]*) HTTP/1\.[01]\" ([0-9]+) .*\$#\1 \2#p" "$r/http.log"; }
+          # want-tries CASE STATUS...: the paths n.txt, n from 1, with these statuses.
+          want_tries() { local c=$1 k=0 s; shift; for s in "$@"; do k=$((k + 1)); echo "/$c/$marker/$k.txt $s"; done; }
+
+          while IFS='|' read -r c outcome mode url; do
+            [ -n "$c" ] || continue
+            n=$((n + 1))
+            case "$c" in
+              dropped|upload-fails|release) want="failure|all" ;;
+              late|opt-out) want="success|all" ;;
+            esac
+            [ "$outcome|$mode" = "$want" ] || fail "$c: expected outcome and mode [$want], got [$outcome|$mode]"
+            if [ "$c" != upload-fails ] && [ "$url" != "http://127.0.0.1:8473/$c/" ]; then
+              fail "$c: page-url is [$url], not the stand-in's"
+            fi
+            dup=$(asked "$c" | cut -d' ' -f1 | sort | uniq -d)
+            [ -z "$dup" ] || fail "$c: the read-back asked for [$dup] more than once"
+          done <<< "$RESULTS"
+          [ "$n" -eq 5 ] || fail "expected 5 cases, read $n"
+
+          for c in dropped release; do
+            got=$(asked "$c")
+            want=$(want_tries "$c" 404 404 404 404 404 404)
+            [ "$got" = "$want" ] || fail "$c: the read-back asked for [$(paste -sd' ' - <<< "$got")], not [$(paste -sd' ' - <<< "$want")]"
+          done
+          tar -tf "$r/plans/dropped/artifact.tar" | grep -qx "./$marker/6.txt" \
+            || fail "dropped: the upload carried no ./$marker/6.txt"
+          [ "$(tar -xOf "$r/plans/dropped/artifact.tar" "./$marker/1.txt")" = "$GITHUB_SHA $GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ] \
+            || fail "dropped: the marker does not hold the commit and the run"
+
+          late=$(asked late)
+          if ! { head -n 1 <<< "$late" | grep -q ' 404$' && tail -n 1 <<< "$late" | grep -q ' 200$'; }; then
+            fail "late: expected a 404 first and a 200 last, got [$(paste -sd' ' - <<< "$late")]"
+          fi
+
+          for c in upload-fails opt-out; do
+            [ -z "$(asked "$c")" ] || fail "$c: the read-back ran: [$(asked "$c" | paste -sd' ' -)]"
+          done
+          [ ! -e "$r/plans/upload-fails/calls" ] || fail "upload-fails: the deploy ran after a failed upload"
+          if tar -tf "$r/plans/opt-out/artifact.tar" | grep -q "$marker"; then fail "opt-out: the upload carried a marker"; fi
+
+          rel="$r/plans/release/release"
+          for f in harness-html-publish-harness-379.tar.gz harness-html-checksum.txt harness-html-manifest.json; do
+            [ -f "$rel/$f" ] || fail "release: the release got no $f, so the release assets did not come before the read-back"
+          done
+          if [ -f "$rel/harness-html-publish-harness-379.tar.gz" ]; then
+            listing=$(tar -tzf "$rel/harness-html-publish-harness-379.tar.gz")
+            grep -qx './index.html' <<< "$listing" || fail "release: the archive holds no ./index.html"
+            if grep -q "$marker" <<< "$listing"; then fail "release: the archive holds the marker"; fi
+          fi
+          if [ -f "$rel/harness-html-manifest.json" ]; then
+            count=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["file_count"])' "$rel/harness-html-manifest.json")
+            [ "$count" = 2 ] || fail "release: the manifest counts $count files, not the site's 2"
+          fi
+
+          find readback-site | sort > "$RUNNER_TEMP/site-after"
+          diff "$RUNNER_TEMP/site-before" "$RUNNER_TEMP/site-after" \
+            || fail "build-dir is not as it was before the cases: a marker was left in it"
+
+          [ "$bad" -eq 0 ] || { echo "The server's log:"; cat "$r/http.log"; exit 1; }
+          echo "✅ each try asked for a file of its own; a dropped deploy failed after the release assets, which hold no marker; a late one passed; a failed upload and the opt-out read nothing back; and build-dir was left as it was"
+
+      # PyYAML, at the pin in scripts/requirements.txt, as the gate installs it.
+      - name: "The read-back's errors, from its script, against the same server"
+        run: |
+          set -euo pipefail
+          bad=0
+          fail() { echo "::error::$*"; bad=1; }
+          r="$RUNNER_TEMP/readback" marker="publish-gh-pages-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          body="$GITHUB_SHA $GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check --quiet -r scripts/requirements.txt
+          "$RUNNER_TEMP/venv/bin/python" - .harness/publish-gh-pages/action.yml "$r/check.sh" <<'PY'
+          import sys, yaml
+          src, out = sys.argv[1:3]
+          steps = [s for s in yaml.safe_load(open(src))['runs']['steps'] if s.get('name') == 'Check the site serves this deploy']
+          assert len(steps) == 1, f'{len(steps)} steps named "Check the site serves this deploy"'
+          open(out, 'w').write(steps[0]['run'])
+          PY
+          mkdir -p "$r/served/script-served/$marker" "$r/served/script-other/$marker" "$r/served/script-drop" "$r/no-curl"
+          for k in 1 2 3 4 5 6; do
+            echo "$body" > "$r/served/script-served/$marker/$k.txt"
+            echo 'another deploy' > "$r/served/script-other/$marker/$k.txt"
+          done
+          bash_path=$(command -v bash)
+          # check CASE [VAR=VALUE...]: the script, as the action runs it; its
+          # status, log and seconds taken.
+          check() {
+            local c=$1 start=$SECONDS
+            shift
+            set +e
+            env PAGE_URL="http://127.0.0.1:8473/$c/" MARKER="$marker" TRIES=6 BODY="$body" \
+              ASSETS_CREATED='' RELEASE_TAG='' GITHUB_ACTION_PATH="$PWD/.harness/publish-gh-pages" "$@" \
+              "$bash_path" "$r/check.sh" > "$r/check-$c.log" 2>&1
+            echo $? > "$r/check-$c.status"
+            set -e
+            echo $((SECONDS - start)) > "$r/check-$c.seconds"
+          }
+          status() { cat "$r/check-$1.status"; }
+          logged() { grep -qF -- "$2" "$r/check-$1.log"; }
+          show() { sed 's/::/: :/' "$r/check-$1.log"; }
+
+          check script-served
+          [ "$(status script-served)" = 0 ] || { show script-served; fail "script-served: a served marker failed the check"; }
+
+          check script-drop
+          [ "$(status script-drop)" != 0 ] || fail "script-drop: a 404 passed the check"
+          for s in 'answered 404' 'most likely still serves an earlier deploy' 'QuantEcon/actions#379' \
+              'git commit --allow-empty' 'dispatch it on the default branch' 'which Pages can drop the same way' "verify-deploy: 'false'"; do
+            logged script-drop "$s" || fail "script-drop: the error does not say [$s]"
+          done
+          if logged script-drop 'release assets are attached'; then fail "script-drop: the error names a release, with none made"; fi
+
+          check script-drop-release ASSETS_CREATED=true RELEASE_TAG=publish-harness-379
+          [ "$(status script-drop-release)" != 0 ] || fail "script-drop-release: a 404 passed the check"
+          logged script-drop-release 'The release assets are attached to the release of publish-harness-379' \
+            || fail "script-drop-release: the error does not name the release"
+
+          check script-other
+          [ "$(status script-other)" != 0 ] || fail "script-other: another body passed the check"
+          logged script-other 'could not be read back' || fail "script-other: not the could-not-be-read error"
+          logged script-other 'a 200 whose body is not' || fail "script-other: the error does not say the body differs"
+          if logged script-other 'another deploy'; then fail "script-other: the log prints the body"; fi
+          if logged script-other '#379'; then fail "script-other: a site that could not be read was called a drop"; fi
+
+          check script-closed PAGE_URL=http://127.0.0.1:9/script-closed/
+          [ "$(status script-closed)" != 0 ] || fail "script-closed: a closed port passed the check"
+          logged script-closed 'could not be read back' || fail "script-closed: not the could-not-be-read error"
+          logged script-closed 'no answer' || fail "script-closed: the error does not say there was no answer"
+
+          check script-hangs PAGE_URL=http://127.0.0.1:8474/script-hangs/
+          [ "$(status script-hangs)" != 0 ] || fail "script-hangs: a server that never answers passed the check"
+          logged script-hangs 'could not be read back' || fail "script-hangs: not the could-not-be-read error"
+          [ "$(cat "$r/check-script-hangs.seconds")" -le 12 ] \
+            || fail "script-hangs: took $(cat "$r/check-script-hangs.seconds") s, past the 8 s deadline: a try's time limit is not cut to the deadline"
+
+          check script-no-curl PATH="$r/no-curl"
+          [ "$(status script-no-curl)" != 0 ] || fail "script-no-curl: passed with no curl"
+          logged script-no-curl 'needs curl' || fail "script-no-curl: the error does not say curl is missing"
+
+          check script-no-url PAGE_URL=''
+          [ "$(status script-no-url)" != 0 ] || fail "script-no-url: an empty page URL passed the check"
+
+          dup=$(sed -nE 's#^.*"GET (/script-drop/[^ ]*) HTTP.*$#\1#p' "$r/http.log" | sort | uniq -d)
+          [ -z "$dup" ] || fail "script-drop: the read-back asked for [$dup] more than once"
+
+          if [ "$bad" -ne 0 ]; then
+            for c in script-served script-drop script-drop-release script-other script-closed script-hangs script-no-curl script-no-url; do
+              echo "--- $c: status $(status "$c"), $(cat "$r/check-$c.seconds") s"; show "$c"
+            done
+            exit 1
+          fi
+          echo "✅ a 404 names #379, the recovery and the release; another body, a closed port and a silent server can't be read, by the deadline, and no body is printed; no curl and no page URL fail; a served marker passes"
 
   publish-release-repository:
     # #354: with release-repository and release-tag, mode release creates the
@@ -7864,6 +8255,7 @@ jobs:
       - publish-release-packaging
       - publish-modes
       - publish-deploy-retry
+      - publish-readback
       - publish-release-repository
       - restore-round-trip
       - restore-refuses

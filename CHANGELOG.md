@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- ⚠️ **BREAKING** **`publish-gh-pages`**: in `mode: all`, the default, the action now reads its
+  deploy back from the site, and fails the job if the site does not serve it. GitHub Pages can drop
+  a deploy from a tag at a commit it already serves, while deploy-pages reports success
+  (`actions/deploy-pages#383`), and the run was green with the site on its earlier build. The
+  action writes a directory of marker files, `publish-gh-pages-<run>-<attempt>/` holding `1.txt` to
+  `12.txt`, into `build-dir` just before the upload, and takes it out again right after, so it is
+  not in the release archive or left for the caller's later steps. After the release assets, so a
+  dropped deploy still gets its release, try *n* fetches `<page-url>/…/<n>.txt` with `curl`, 10
+  seconds apart for about two minutes: one file per try, since the Pages CDN keeps a 404 and would
+  answer a later try for the same path with it. A 404 to the last try fails the job with an error
+  naming #379 and the way to publish the site: a new commit on the default branch, tagged, or a
+  dispatch on the default branch where the workflow has one. Any other last answer, a sign-in page
+  at the end of a redirect included, fails it with an error saying the site could not be read.
+  On a deploy that lands, the check usually passes on its first try. A new input, `verify-deploy`,
+  `'true'` by default, turns it off with `'false'`; any other value fails the job before anything
+  runs, in every mode. The split modes do not read the site back. Migration: nothing, for a site
+  whose deploys land and whose runner can read it. A tag at a commit already deployed now fails
+  when Pages drops its deploy, a harmless re-tag included; publish as the chapter's
+  Troubleshooting says. `verify-deploy: 'false'` keeps the old behaviour, for a runner without
+  `curl` or a site it cannot read. (#379)
+
 ## [0.23.0] - 2026-11-30
 
 ### Added
