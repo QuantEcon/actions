@@ -167,6 +167,20 @@ The gate does not reach:
   run it once through `@v0`: a dispatch on `main`, or a re-publish, whose release run dispatches
   the caller on `main`. Then let step 6's `publish.yml` leave the site on a marked build.
   Its actions still run at `v0`, so a release that also changes an action ships the action first;
+- `publish-gh-pages`' `release-repository` and `release-tag`, which create a tag and a release
+  in another repository, and which the gate does not call. Stage it with a throwaway workflow on
+  a canary branch that deploys nothing: it restores one of the canary's releases with
+  `restore-gh-pages`, and passes that site to `publish-gh-pages@vX.Y.Z` with `mode: release`,
+  `release-repository: QuantEcon/test-lecture-dp`, a `release-tag` that is new there, and a
+  `github-token` that can write that repository's contents, the canary's
+  `QUANTECON_SERVICES_PAT`. Before the release, check that the token can push there, that the tag
+  does not exist yet, and which workflows QuantEcon/test-lecture-dp holds: creating the tag is a
+  push there, which starts them. A stand-in workflow there on `release: published`, added for the
+  proof and removed after it, shows that the release is published with its three assets already
+  attached. Then read the release back with `gh release download`, since `restore-gh-pages`
+  reads only its own repository's releases: `sha256sum --check` on its checksum, the manifest's
+  `commit` and `repository` the run's own, and the archive equal to the site the workflow
+  restored. Delete the canary branch afterwards;
 - a scenario of the release's own, such as a cache restored across several pushes;
 - how consumers fetch the actions by tag. The gate runs them from a checkout, and rewrites
   `build-jupyter-cache`'s four nested `@v0` calls to that checkout, so its siblings run at the
