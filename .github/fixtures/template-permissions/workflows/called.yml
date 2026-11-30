@@ -1,0 +1,13 @@
+# Called by the cases: one job asks for actions: write, one asks for nothing.
+on: workflow_call
+jobs:
+  asks:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - run: 'true'
+  quiet:
+    runs-on: ubuntu-latest
+    steps:
+      - run: 'true'

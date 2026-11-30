@@ -171,7 +171,7 @@ jobs:
           {
             echo "### The deploy of $TAG"
             echo
-            echo "A release deploys through a dispatch of its own workflow on $DEFAULT_BRANCH, so that the deploy lands at a commit already deployed (QuantEcon/actions#366): [run $id]($url)."
+            echo "A release deploys through a dispatch of its own workflow on $DEFAULT_BRANCH, so that a deploy at a commit already deployed still lands (QuantEcon/actions#366): [run $id]($url)."
           } >> "$GITHUB_STEP_SUMMARY"
           { echo "run-id=$id"; echo "run-url=$url"; } >> "$GITHUB_OUTPUT"
 

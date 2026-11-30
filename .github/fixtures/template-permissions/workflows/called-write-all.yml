@@ -1,0 +1,8 @@
+# A job that asks for every scope.
+on: workflow_call
+jobs:
+  everything:
+    runs-on: ubuntu-latest
+    permissions: write-all
+    steps:
+      - run: 'true'
