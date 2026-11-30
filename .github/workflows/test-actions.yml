@@ -5483,6 +5483,222 @@ jobs:
           echo "✅ every bad input, release, checksum and archive was refused with nothing restored, and the good release restored"
 
   # ==========================================================================
+  # deploy-release — a release deploys through a dispatch, and is checked (#366)
+  # ==========================================================================
+  #
+  # A called workflow runs on its caller's runners, and a real dispatch would
+  # start a real run, so the harness cannot run deploy-release itself. This
+  # job reads its scripts out of .github/workflows/deploy-release.yml, by job
+  # and step id, as preview-cloudflare-url reads preview-cloudflare's, and
+  # runs each against a stand-in: .github/fixtures/actions-api-stub/gh for the
+  # Actions API, and a local web server for the deployed site. The real
+  # dispatch, the real deploy and the release event are the canary's.
+
+  deploy-release-steps:
+    name: 'deploy-release: the dispatch, its wait and the marker check do what each case says'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: gate
+    if: needs.gate.outputs.relevant == 'true'
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # PyYAML, at the pin in scripts/requirements.txt, as the gate installs it.
+      # It also checks the template's calling job grants every permission the
+      # workflow's jobs ask for: GitHub fails a run at startup otherwise, even
+      # when the job that asks would be skipped (#366).
+      - name: Read the scripts, and check the template grants what the jobs ask for
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check --quiet -r scripts/requirements.txt
+          mkdir "$RUNNER_TEMP/dr"
+          "$RUNNER_TEMP/venv/bin/python" - .github/workflows/deploy-release.yml templates/deploy-release.yml "$RUNNER_TEMP/dr" <<'PY'
+          import os, sys, yaml
+          wf_path, template_path, out = sys.argv[1:4]
+          with open(wf_path) as f:
+              jobs = yaml.safe_load(f)['jobs']
+          wanted = {'dispatch': ['tag', 'caller', 'dispatch', 'wait'], 'upload': ['marker'], 'verify': ['check']}
+          for job, ids in wanted.items():
+              steps = {s['id']: s for s in jobs[job]['steps'] if 'id' in s}
+              for i in ids:
+                  with open(os.path.join(out, f'{job}.{i}.sh'), 'w') as f:
+                      f.write(steps[i]['run'])
+          level = {'none': 0, 'read': 1, 'write': 2}
+          asked = {}
+          for job in jobs.values():
+              for scope, value in (job.get('permissions') or {}).items():
+                  asked[scope] = max(asked.get(scope, 0), level[value])
+          with open(template_path) as f:
+              callers = [j for j in yaml.safe_load(f)['jobs'].values()
+                         if j.get('uses', '').startswith('quantecon/actions/.github/workflows/deploy-release.yml@')]
+          assert len(callers) == 1, f'{template_path} has {len(callers)} jobs calling deploy-release'
+          granted = callers[0].get('permissions') or {}
+          short = [f'{s}: {v}' for s, v in sorted(asked.items()) if level[granted.get(s, 'none')] < v]
+          if short:
+              sys.exit(f'{template_path} grants less than deploy-release asks for: {short}, so every run of it would fail at startup')
+          print('the template grants', dict(granted), 'which covers', {s: v for s, v in asked.items()})
+          PY
+          ls "$RUNNER_TEMP/dr"
+
+      - name: The dispatch job, against a stand-in for the Actions API
+        run: |
+          set -euo pipefail
+          bad=0
+          fail() { echo "::error::$*"; bad=1; }
+          dr="$RUNNER_TEMP/dr" stub="$GITHUB_WORKSPACE/.github/fixtures/actions-api-stub"
+          repo=QuantEcon/harness-caller
+          # step CASE SCRIPT [VAR=VALUE...]: runs one step's script, as the
+          # runner would, with the stand-in first on PATH. Its output and
+          # status go to the case's directory.
+          step() {
+            local c="$RUNNER_TEMP/cases/$1" script=$2
+            shift 2
+            mkdir -p "$c/tmp"
+            : > "$c/output"
+            set +e
+            env PATH="$stub:$PATH" GH_TOKEN=stand-in GH_STUB_DIR="$c" GH_STUB_LOG="$c/calls" \
+              GITHUB_REPOSITORY="$repo" GITHUB_RUN_ID=1000 GITHUB_OUTPUT="$c/output" \
+              GITHUB_STEP_SUMMARY="$c/summary" RUNNER_TEMP="$c/tmp" "$@" \
+              bash -e "$dr/$script" > "$c/log" 2>&1
+            echo $? > "$c/status"
+            set -e
+            [ ! -e "$c/calls.misuse" ] || fail "$1: the stand-in was called in a way it does not expect: $(sed 's/::/: :/' "$c/log")"
+          }
+          case_dir() { mkdir -p "$RUNNER_TEMP/cases/$1"; echo "$RUNNER_TEMP/cases/$1"; }
+          status() { cat "$RUNNER_TEMP/cases/$1/status"; }
+          output() { sed -n "s/^$2=//p" "$RUNNER_TEMP/cases/$1/output"; }
+          logged() { grep -qF -- "$2" "$RUNNER_TEMP/cases/$1/log"; }
+          show() { sed 's/::/: :/' "$RUNNER_TEMP/cases/$1/log"; }
+
+          # The tag: a release's tag that could start a workflow command
+          # fails before anything prints it.
+          step tag-good dispatch.tag.sh RELEASE_TAG=publish-2026-12-01
+          if ! { [ "$(status tag-good)" = 0 ] && [ "$(output tag-good tag)" = publish-2026-12-01 ]; }; then show tag-good; fail "tag-good: a good tag was not passed on"; fi
+          step tag-bad dispatch.tag.sh RELEASE_TAG=$'publish-x\n::warning::injected'
+          if ! { [ "$(status tag-bad)" != 0 ] && ! logged tag-bad 'injected'; }; then show tag-bad; fail "tag-bad: a tag with a line break was not refused, or was printed"; fi
+
+          # The caller's file: the runs API's path first, GITHUB_WORKFLOW_REF
+          # when the API gives none, and neither is an error.
+          c=$(case_dir caller-api); echo '{"path": ".github/workflows/deploy-release.yml"}' > "$c/self.json"
+          step caller-api dispatch.caller.sh GITHUB_WORKFLOW_REF="$repo/.github/workflows/other.yml@refs/tags/publish-x"
+          if ! { [ "$(status caller-api)" = 0 ] && [ "$(output caller-api file)" = deploy-release.yml ]; }; then show caller-api; fail "caller-api: the runs API's path was not taken first"; fi
+          case_dir caller-ref > /dev/null
+          step caller-ref dispatch.caller.sh GITHUB_WORKFLOW_REF="$repo/.github/workflows/release.yaml@refs/tags/publish-x"
+          if ! { [ "$(status caller-ref)" = 0 ] && [ "$(output caller-ref file)" = release.yaml ]; }; then show caller-ref; fail "caller-ref: with no runs API answer, GITHUB_WORKFLOW_REF was not used"; fi
+          c=$(case_dir caller-none); echo '{"path": "dynamic/pages/pages-build-deployment"}' > "$c/self.json"
+          step caller-none dispatch.caller.sh GITHUB_WORKFLOW_REF=''
+          if ! { [ "$(status caller-none)" != 0 ] && logged caller-none 'cannot tell which workflow file called this one'; }; then show caller-none; fail "caller-none: with no usable source, the step did not fail with its error"; fi
+
+          # The dispatch: on the default branch, with the tag, at the API
+          # version that answers with the run's id. The 422 texts are gh's
+          # own, as a scratch run recorded them for #366.
+          dispatch_env=(FILE=deploy-release.yml TAG=publish-2026-12-01 DEFAULT_BRANCH=main)
+          c=$(case_dir dispatch-ok)
+          echo '{"workflow_run_id": 4242, "run_url": "https://api.github.com/repos/QuantEcon/harness-caller/actions/runs/4242", "html_url": "https://github.com/QuantEcon/harness-caller/actions/runs/4242"}' > "$c/dispatch.json"
+          step dispatch-ok dispatch.dispatch.sh "${dispatch_env[@]}"
+          want="POST repos/$repo/actions/workflows/deploy-release.yml/dispatches | header X-GitHub-Api-Version: 2026-03-10 | field ref=main | field inputs[tag]=publish-2026-12-01"
+          [ "$(status dispatch-ok)" = 0 ] || { show dispatch-ok; fail "dispatch-ok: the dispatch failed"; }
+          [ "$(cat "$c/calls")" = "$want" ] || fail "dispatch-ok: the call was [$(cat "$c/calls")], not [$want]"
+          [ "$(output dispatch-ok run-id)" = 4242 ] && [ "$(output dispatch-ok run-url)" = https://github.com/QuantEcon/harness-caller/actions/runs/4242 ] \
+            || fail "dispatch-ok: run-id [$(output dispatch-ok run-id)] and run-url [$(output dispatch-ok run-url)] are not the answer's"
+          grep -qF 'https://github.com/QuantEcon/harness-caller/actions/runs/4242' "$c/summary" || fail "dispatch-ok: the step summary does not link the dispatched run"
+          for pair in "no-trigger|Workflow does not have 'workflow_dispatch' trigger (HTTP 422)|has no workflow_dispatch trigger" \
+                      "no-input|Unexpected inputs provided: [\"tag\"] (HTTP 422)|takes no 'tag' input" \
+                      "no-file|Not Found (HTTP 404)|is not a workflow GitHub knows" \
+                      "other|Server Error (HTTP 500)|the dispatch of deploy-release.yml on main failed"; do
+            IFS='|' read -r name error says <<< "$pair"
+            c=$(case_dir "dispatch-$name"); printf '%s' "$error" > "$c/dispatch.error"
+            step "dispatch-$name" dispatch.dispatch.sh "${dispatch_env[@]}"
+            if ! { [ "$(status "dispatch-$name")" != 0 ] && logged "dispatch-$name" "$says"; }; then show "dispatch-$name"; fail "dispatch-$name: [$error] did not fail the step with [$says]"; fi
+          done
+          c=$(case_dir dispatch-no-id); echo '{}' > "$c/dispatch.json"
+          step dispatch-no-id dispatch.dispatch.sh "${dispatch_env[@]}"
+          if ! { [ "$(status dispatch-no-id)" != 0 ] && logged dispatch-no-id 'gave no run id'; }; then show dispatch-no-id; fail "dispatch-no-id: an answer with no workflow_run_id did not fail the step"; fi
+
+          # The wait: it polls until the run completes, through a failed
+          # call, and ends as the run ended.
+          run_json() { printf '{"id": 4242, "status": "%s", "conclusion": %s}\n' "$2" "$3" > "$1"; }
+          wait_env=(RUN_ID=4242 RUN_URL=https://github.com/QuantEcon/harness-caller/actions/runs/4242 POLL_SECONDS=0 POLL_LIMIT=6)
+          c=$(case_dir wait-success)
+          run_json "$c/run.1.json" queued null
+          run_json "$c/run.3.json" in_progress null   # run.2.json missing: that call fails, as a 502
+          run_json "$c/run.4.json" completed '"success"'
+          step wait-success dispatch.wait.sh "${wait_env[@]}"
+          [ "$(status wait-success)" = 0 ] || { show wait-success; fail "wait-success: a run that succeeded did not pass the step"; }
+          [ "$(wc -l < "$c/calls")" -eq 4 ] || fail "wait-success: $(wc -l < "$c/calls") polls, not 4"
+          for end in failure cancelled timed_out; do
+            c=$(case_dir "wait-$end"); run_json "$c/run.1.json" completed "\"$end\""
+            step "wait-$end" dispatch.wait.sh "${wait_env[@]}"
+            [ "$(status "wait-$end")" != 0 ] || { show "wait-$end"; fail "wait-$end: a run that ended $end passed the step"; }
+          done
+          logged wait-cancelled 'was cancelled' || fail "wait-cancelled: the error does not say the run was cancelled"
+          logged wait-failure 'ended [failure]' || fail "wait-failure: the error does not give the conclusion"
+          c=$(case_dir wait-never); run_json "$c/run.1.json" in_progress null
+          step wait-never dispatch.wait.sh "${wait_env[@]}"
+          if ! { [ "$(status wait-never)" != 0 ] && logged wait-never 'had not finished'; }; then show wait-never; fail "wait-never: a run that never finished did not fail the step"; fi
+          [ "$(wc -l < "$c/calls")" -eq 6 ] || fail "wait-never: $(wc -l < "$c/calls") polls, not POLL_LIMIT's 6"
+
+          [ "$bad" -eq 0 ]
+          echo "✅ the tag, the caller's file, the dispatch and the wait each did what their cases say"
+
+      - name: The marker and its check, against a local web server
+        run: |
+          set -euo pipefail
+          bad=0
+          fail() { echo "::error::$*"; bad=1; }
+          dr="$RUNNER_TEMP/dr" site="$RUNNER_TEMP/site"
+          mkdir -p "$site"
+          python3 -m http.server 8471 --bind 127.0.0.1 --directory "$site" > "$RUNNER_TEMP/http.log" 2>&1 &
+          for _ in $(seq 50); do curl -s -o /dev/null http://127.0.0.1:8471/ && break; sleep 0.2; done
+
+          # The marker: a name new to this run and attempt, at the site's root.
+          : > "$RUNNER_TEMP/marker.out"
+          GITHUB_OUTPUT="$RUNNER_TEMP/marker.out" GITHUB_RUN_ID=777 GITHUB_RUN_ATTEMPT=2 \
+            BUILD_DIR="$site" TAG=publish-2026-12-01 bash -e "$dr/upload.marker.sh" > /dev/null
+          marker=$(sed -n 's/^marker=//p' "$RUNNER_TEMP/marker.out")
+          body=$(sed -n 's/^body=//p' "$RUNNER_TEMP/marker.out")
+          [ "$marker" = deploy-release-777-2.txt ] || fail "the marker is named [$marker], not deploy-release-777-2.txt"
+          if ! { [ "$(cat "$site/$marker")" = "$body" ] && [ "$body" = 'publish-2026-12-01 777-2' ]; }; then fail "the marker holds [$(cat "$site/$marker")], not the body [$body] it reports"; fi
+
+          # check CASE [VAR=VALUE...]: the verify job's script; its status.
+          check() {
+            local name=$1
+            shift
+            set +e
+            env PAGE_URL=http://127.0.0.1:8471/ MARKER="$marker" BODY="$body" TRIES=4 WAIT=1 "$@" \
+              bash -e "$dr/verify.check.sh" > "$RUNNER_TEMP/check-$name.log" 2>&1
+            echo $? > "$RUNNER_TEMP/check-$name.status"
+            set -e
+          }
+          ok() { [ "$(cat "$RUNNER_TEMP/check-$1.status")" = 0 ]; }
+          show() { sed 's/::/: :/' "$RUNNER_TEMP/check-$1.log"; }
+
+          check served
+          ok served || { show served; fail "served: the site served the marker, and the check failed"; }
+          mv "$site/$marker" "$RUNNER_TEMP/held"
+          ( sleep 2; mv "$RUNNER_TEMP/held" "$site/$marker" ) &
+          mover=$!
+          check late
+          wait "$mover"
+          ok late || { show late; fail "late: the marker appeared after 2 s, within the tries, and the check failed"; }
+          echo 'publish-2026-11-30 776-1' > "$site/$marker"
+          check stale
+          if ! { ! ok stale && grep -q 'does not serve this run' "$RUNNER_TEMP/check-stale.log"; }; then show stale; fail "stale: another deploy's marker passed the check"; fi
+          rm "$site/$marker"
+          check never
+          ! ok never || { show never; fail "never: a site that never served the marker passed the check"; }
+          check no-url PAGE_URL=''
+          ! ok no-url || { show no-url; fail "no-url: an empty page URL passed the check"; }
+
+          [ "$bad" -eq 0 ]
+          echo "✅ the marker is new to the run and attempt, and only a site that serves it with this run's body passes"
+
+  # ==========================================================================
   # preview-* — the pinned CLIs and the deploy decision (a real deploy needs
   # provider secrets, so none succeeds here)
   # ==========================================================================
@@ -6855,6 +7071,7 @@ jobs:
       - publish-deploy-retry
       - restore-round-trip
       - restore-refuses
+      - deploy-release-steps
       - preview-cli-install
       - preview-change-detection
       - preview-decide

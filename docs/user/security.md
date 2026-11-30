@@ -27,9 +27,13 @@ The templates set `permissions:` on each job, so no job has more than its own st
 | `publish.yml`, `deploy` | `pages: write` and `id-token: write`, for the Pages deploy | None |
 | `publish.yml`, `release-assets`, commented out | `contents: write`, for the release upload | None |
 | `restore.yml`, `restore` | `contents: read` for the release, and `pages: write` and `id-token: write` for the Pages deploy, in one job, since it runs no notebook or repository code | None |
-| `deploy-release.yml`, `deploy` (the caller) | `contents: read`, `pages: write` and `id-token: write`: the most its reusable workflow's two jobs may have | None |
-| the [`deploy-release`](workflows/deploy-release.md) workflow, `upload` | `contents: read`, for the release | None |
+| `deploy-release.yml`, `deploy` (the caller) | `contents: read`, `actions: write`, `pages: write` and `id-token: write`: the most its reusable workflow's jobs may have | None |
+| the [`deploy-release`](workflows/deploy-release.md) workflow, `dispatch`, in a release's run only | `actions: write`, to dispatch the deploy and read its run | None |
+| the `deploy-release` workflow, `upload` | `contents: read`, for the release | None |
 | the `deploy-release` workflow, `deploy` | `pages: write` and `id-token: write`, for the Pages deploy | None |
+| the `deploy-release` workflow, `verify` | none: it fetches the deployed site | None |
+
+`actions: write` is the widest of these. With it, a job's token can start, re-run and cancel the repository's workflow runs, delete runs with their logs and artifacts, delete caches, and enable and disable workflows. In `deploy-release` only the `dispatch` job holds it, only in a release's run, and that job checks out nothing and runs no repository or notebook code: it makes one dispatch, of the workflow that called it, and reads that run's status. The calling job must grant it all the same, since GitHub checks every called job's permissions before a run starts, so the grant appears on every run of the caller, a rollback's included.
 
 Every checkout in the templates sets `persist-credentials: false`, so no job leaves its `GITHUB_TOKEN` in git's configuration, where any later step could read it.
 

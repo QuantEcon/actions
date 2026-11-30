@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- ⚠️ **BREAKING** **`deploy-release`**: a release now deploys through a run of its own, and every
+  deploy is read back from the site. deploy-pages names a Pages deployment after the run's commit,
+  and on a `release` event at a commit already deployed, the usual case for a series whose site is
+  built elsewhere, its deploy could report success and change nothing (`actions/deploy-pages#383`).
+  So a release's run no longer deploys: a new `dispatch` job dispatches the caller's own workflow on
+  the default branch, with the release's tag as its `tag` input, waits for that run, and ends as it
+  ended. It finds the caller's file from the runs API's record of the run, or from
+  `GITHUB_WORKFLOW_REF`, and holds `actions: write` alone. The `upload` job writes a marker file new
+  to each run into the site, and a new `verify` job fetches it from the deployed site and fails if
+  the site does not serve it. In a release's run, `page-url` and `commit` are now empty.
+  **Migration:** add `actions: write` to the calling job's `permissions:`, as
+  `templates/deploy-release.yml` now has it. Without it every run fails at startup, a rollback's
+  too, since GitHub checks each called job's permissions before the run starts. The caller must also
+  be on the default branch, with its `workflow_dispatch` input `tag`, and the `publish*` tag pattern
+  in the `github-pages` environment is no longer needed. The new harness job `deploy-release-steps`
+  runs the dispatch, its wait and the marker check against a stand-in for the Actions API and a
+  local web server, and checks that the template grants what the workflow's jobs ask for. (#366)
+
 ### Fixed
 - **`publish-gh-pages`**: a deploy that fails before it has created a deployment is now tried again,
   after 15 seconds and then after 60. deploy-pages looks the site's artifact up once, in a list of
