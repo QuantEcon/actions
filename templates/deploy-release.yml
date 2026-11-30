@@ -33,8 +33,10 @@
 #      come from a person, an App or another token.
 #   4. No other workflow here that deploys on a `publish*` tag: a release
 #      creates its tag, and a publish.yml that runs on the tag's push would
-#      deploy over this one. Disable it (Actions → the workflow → Disable
-#      workflow): removing the file protects only tags on later commits.
+#      build the frozen source and could deploy over this one (at a commit
+#      already deployed, Pages can drop it instead: QuantEcon/actions#379).
+#      Disable it (Actions → the workflow → Disable workflow): removing the
+#      file protects only tags on later commits.
 #   5. This file, under this name, on the default branch, with its
 #      workflow_dispatch input `tag`: a release dispatches it there. And at
 #      the commit each release's tag points at: a release event starts the
