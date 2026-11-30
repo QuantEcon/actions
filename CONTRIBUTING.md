@@ -143,21 +143,29 @@ The gate does not reach:
   `id-token: write`: without it every run fails at startup, a rollback's too. A dispatch on `main`
   tests the rollback, and needs the workflow on the default branch. A release that a person
   publishes, or re-publishes, tests the release event, if its tag's commit has the same pinned
-  caller. Its run deploys nothing itself: it dispatches the caller on `main` with the tag and
-  waits, and the dispatched run's `verify` reads that deploy's marker back from the site. So a
-  green release run is a deploy that landed, at a commit already deployed included, which a
-  re-published release in the canary always is (#366). Check, and report in the release PR:
+  caller. Re-publish a release whose tag exists already, such as the one a tag push to
+  `publish.yml` made: a release published on a new `publish*` tag creates the tag, and its push
+  also starts the canary's `publish.yml`, which deploys over the release's deploy. The release's
+  run deploys nothing itself: it dispatches the caller on `main` with the tag and waits, and the
+  dispatched run's `verify` reads that deploy's marker back from the site. So a green release run
+  is a deploy that landed, at a commit already deployed included, which a re-published release in
+  the canary always is (#366). The canary's caller sets `notebooks-repository`, so each deploy
+  also mirrors the release's notebooks into `QuantEcon/test-actions-lecture-intro.notebooks`.
+  Check, and report in the release PR:
   1. two release-event publishes on one day at the same commit: each release run green, each
      dispatched run's `verify` passing, and the site serving the second, read by a file nobody
      has requested yet, since the Pages CDN ignores a query string;
   2. a rollback dispatch that deploys in its own run, with no `dispatch` job, and `verify`
      passing;
-  3. a release for a tag that does not start with `publish-`, which runs nothing;
-  4. optionally, the caller without `actions: write`, which fails at startup with no job run.
+  3. a release for a tag that does not start with `publish-`, whose run skips every job;
+  4. each deploy's `notebooks` job: what it pushed to the companion, or that it found nothing to
+     push, since the release's notebooks were there already;
+  5. optionally, the caller without `actions: write`, which fails at startup with no job run.
 
   While the caller is pinned, the canary's drift check is red on it, and a scheduled watch reports
-  that, so keep the pinned window short. Once `v0` has moved, move the caller's pin to `@v0`,
-  dispatch it once through `@v0`, and let step 6's `publish.yml` leave the site on a marked build.
+  that, so keep the pinned window short. Once `v0` has moved, move the caller's pin to `@v0`, and
+  run it once through `@v0`: a dispatch on `main`, or a re-publish, whose release run dispatches
+  the caller on `main`. Then let step 6's `publish.yml` leave the site on a marked build.
   Its actions still run at `v0`, so a release that also changes an action ships the action first;
 - a scenario of the release's own, such as a cache restored across several pushes;
 - how consumers fetch the actions by tag. The gate runs them from a checkout, and rewrites
