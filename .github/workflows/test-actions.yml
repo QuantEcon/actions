@@ -6102,7 +6102,7 @@ jobs:
   # dispatch, the real deploy and the release event are the canary's.
 
   deploy-release-steps:
-    name: 'deploy-release: the dispatch, its wait and the marker check do what each case says'
+    name: 'deploy-release: the dispatch, its wait, the marker check and the notebooks mirror do what each case says'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     needs: gate
@@ -6128,7 +6128,7 @@ jobs:
           wf_path, out = sys.argv[1:3]
           with open(wf_path) as f:
               jobs = yaml.safe_load(f)['jobs']
-          wanted = {'dispatch': ['tag', 'caller', 'dispatch', 'wait'], 'upload': ['marker'], 'verify': ['check']}
+          wanted = {'dispatch': ['tag', 'caller', 'dispatch', 'wait'], 'upload': ['marker'], 'verify': ['check'], 'notebooks': ['check', 'mirror', 'push']}
           for job, ids in wanted.items():
               steps = {s['id']: s for s in jobs[job]['steps'] if 'id' in s}
               for i in ids:
@@ -6294,6 +6294,113 @@ jobs:
 
           [ "$bad" -eq 0 ]
           echo "✅ the marker is new to the run and attempt, and only a site that serves it with this run's body passes"
+
+      # The notebooks job's check, mirror and push, against local bare
+      # repositories standing in for companion repositories, served at a
+      # file:// SERVER. No git identity in the environment: one there would
+      # override the bot identity the mirror gives its commit with -c.
+      - name: The notebooks job, against a local bare repository
+        run: |
+          set -euo pipefail
+          bad=0
+          fail() { echo "::error::$*"; bad=1; }
+          dr="$RUNNER_TEMP/dr" srv="$RUNNER_TEMP/srv"
+          server="file://$srv"
+          # step CASE SCRIPT [VAR=VALUE...]: one step's script, as the runner
+          # runs it, in a temporary directory of the case's own.
+          step() {
+            local c="$RUNNER_TEMP/nb-cases/$1" script=$2
+            shift 2
+            mkdir -p "$c/tmp"
+            : > "$c/output"
+            set +e
+            env GITHUB_OUTPUT="$c/output" RUNNER_TEMP="$c/tmp" "$@" bash -e "$dr/$script" > "$c/log" 2>&1
+            echo $? > "$c/status"
+            set -e
+          }
+          status() { cat "$RUNNER_TEMP/nb-cases/$1/status"; }
+          output() { sed -n "s/^$2=//p" "$RUNNER_TEMP/nb-cases/$1/output"; }
+          logged() { grep -qF -- "$2" "$RUNNER_TEMP/nb-cases/$1/log"; }
+          show() { sed 's/::/: :/' "$RUNNER_TEMP/nb-cases/$1/log"; }
+          files() { git -C "$srv/$1.git" ls-tree -r --name-only main | LC_ALL=C sort | paste -sd' ' -; }
+          head_of() { git -C "$srv/$1.git" rev-parse main; }
+          # commit_to REPO FILE: a commit from outside the workflow, as a
+          # person or another tool would push it, from a clone of its own.
+          commit_to() {
+            local w="$RUNNER_TEMP/outside-${1//\//-}-$2"
+            git clone -q "$srv/$1.git" "$w"
+            echo "$2" > "$w/$2"
+            git -C "$w" add -A
+            git -C "$w" -c user.name=outside -c user.email=outside@example.invalid commit -q -m "outside: $2"
+            git -C "$w" push -q origin HEAD:main
+          }
+
+          # The site: two notebooks, one in a folder, and a file that is not one.
+          site="$RUNNER_TEMP/nb-site"
+          mkdir -p "$site/_notebooks/sub" "$RUNNER_TEMP/nb-bare-site"
+          echo '{"a": 1}' > "$site/_notebooks/a.ipynb"
+          echo '{"c": 1}' > "$site/_notebooks/sub/c.ipynb"
+          echo 'not a notebook' > "$site/_notebooks/notes.txt"
+          mirror_env=(TAG=publish-harness COMMIT=0123456789abcdef0123456789abcdef01234567
+                      PAGE_URL=https://example.invalid/harness/ SOURCE=QuantEcon/harness SERVER="$server")
+          push() {   # push CASE MIRROR-CASE REPO
+            step "$1" notebooks.push.sh TOKEN=harness-secret REPOSITORY="QuantEcon/$3" TAG=publish-harness SERVER="$server" \
+              DIR="$(output "$2" dir)" BRANCH="$(output "$2" branch)" COUNT="$(output "$2" count)"
+          }
+          mkdir -p "$srv/QuantEcon"
+          for r in x y z; do git init -q --bare -b main "$srv/QuantEcon/$r.notebooks.git"; done
+
+          # (a) The check: a good name passes; no token fails; a line break
+          # fails and is not echoed.
+          step check-ok notebooks.check.sh REPOSITORY=QuantEcon/x.notebooks HAVE_TOKEN=true
+          [ "$(status check-ok)" = 0 ] || { show check-ok; fail "check-ok: a good name and a token were refused"; }
+          step check-token notebooks.check.sh REPOSITORY=QuantEcon/x.notebooks HAVE_TOKEN=false
+          if ! { [ "$(status check-token)" != 0 ] && logged check-token 'no notebooks-token secret'; }; then show check-token; fail "check-token: no token was not refused"; fi
+          step check-break notebooks.check.sh REPOSITORY=$'QuantEcon/x\n::warning::injected' HAVE_TOKEN=true
+          if ! { [ "$(status check-break)" != 0 ] && ! logged check-break 'injected'; }; then show check-break; fail "check-break: a name with a line break was not refused, or was echoed"; fi
+
+          # (b) The first mirror into an empty repository: the two notebooks
+          # and a README, committed by the bot, and no token in .git/config.
+          step first notebooks.mirror.sh REPOSITORY=QuantEcon/x.notebooks SITE="$site" "${mirror_env[@]}"
+          if ! { [ "$(status first)" = 0 ] && [ "$(output first changed)" = true ] && [ "$(output first count)" = 2 ]; }; then show first; fail "first: the mirror did not report two notebooks to push"; fi
+          push first-push first x.notebooks
+          [ "$(status first-push)" = 0 ] || { show first-push; fail "first-push: the push failed"; }
+          got=$(files QuantEcon/x.notebooks 2> /dev/null || true)
+          [ "$got" = "README.md a.ipynb sub/c.ipynb" ] || fail "first: main holds [$got], not [README.md a.ipynb sub/c.ipynb]"
+          who=$(git -C "$srv/QuantEcon/x.notebooks.git" log -1 --format='%an|%s' main 2> /dev/null || true)
+          [ "$who" = "github-actions[bot]|Notebooks of publish-harness, built from commit 0123456" ] || fail "first: the commit is [$who]"
+          if grep -qF harness-secret "$(output first dir)/.git/config"; then fail "first: the token is in the clone's .git/config"; fi
+
+          # (c) The same tag again: nothing to push.
+          step again notebooks.mirror.sh REPOSITORY=QuantEcon/x.notebooks SITE="$site" "${mirror_env[@]}"
+          if ! { [ "$(status again)" = 0 ] && [ "$(output again changed)" = false ]; }; then show again; fail "again: the same release again did not give changed=false"; fi
+
+          # (d) A repository as today's are: its environment.yml and a notebook
+          # the release no longer has are deleted.
+          commit_to QuantEcon/y.notebooks environment.yml
+          commit_to QuantEcon/y.notebooks stale.ipynb
+          step seeded notebooks.mirror.sh REPOSITORY=QuantEcon/y.notebooks SITE="$site" "${mirror_env[@]}"
+          push seeded-push seeded y.notebooks
+          got=$(files QuantEcon/y.notebooks 2> /dev/null || true)
+          if ! { [ "$(status seeded-push)" = 0 ] && [ "$got" = "README.md a.ipynb sub/c.ipynb" ]; }; then show seeded; show seeded-push; fail "seeded: main holds [$got], so environment.yml or stale.ipynb was kept"; fi
+
+          # (e) A site with no _notebooks/: the mirror fails, and main is as it was.
+          before=$(head_of QuantEcon/x.notebooks)
+          step none notebooks.mirror.sh REPOSITORY=QuantEcon/x.notebooks SITE="$RUNNER_TEMP/nb-bare-site" "${mirror_env[@]}"
+          if ! { [ "$(status none)" != 0 ] && logged none 'holds no notebook'; }; then show none; fail "none: a site with no notebooks did not fail with 'holds no notebook'"; fi
+          [ "$(head_of QuantEcon/x.notebooks)" = "$before" ] || fail "none: main changed"
+
+          # (f) A push from outside between the mirror and the push: the push
+          # fails with its own error, and main keeps the outside commit.
+          step raced notebooks.mirror.sh REPOSITORY=QuantEcon/z.notebooks SITE="$site" "${mirror_env[@]}"
+          commit_to QuantEcon/z.notebooks outside.txt
+          outside=$(head_of QuantEcon/z.notebooks)
+          push raced-push raced z.notebooks
+          if ! { [ "$(status raced-push)" != 0 ] && logged raced-push 'was refused'; }; then show raced-push; fail "raced: a push that an outside commit beat did not fail with its own error"; fi
+          [ "$(head_of QuantEcon/z.notebooks)" = "$outside" ] || fail "raced: main lost the outside commit"
+
+          [ "$bad" -eq 0 ] || exit 1
+          echo "✅ the notebooks job's check, mirror and push did what each case says"
 
   # ==========================================================================
   # preview-* — the pinned CLIs and the deploy decision (a real deploy needs

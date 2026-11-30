@@ -55,7 +55,8 @@
 #
 # The harness's deploy-release-steps job runs the dispatch job's scripts,
 # upload's marker step and verify's check, which it finds by their step ids,
-# against a stand-in gh and a local web server: keep each script
+# against a stand-in gh and a local web server, and the notebooks job's
+# check, mirror and push against a local bare repository: keep each script
 # self-contained, with what it reads in its env.
 
 name: Deploy a release to GitHub Pages, or an earlier one to roll back
@@ -242,11 +243,11 @@ jobs:
               echo "The deploy succeeded: $RUN_URL"
               ;;
             completed/cancelled)
-              echo "::error::the deploy run was cancelled: $RUN_URL. A deploy that waits in the pages group is cancelled when a newer one joins, so a later deploy may have taken its place"
+              echo "::error::the deploy run was cancelled: $RUN_URL. A deploy that waits in the pages group is cancelled when a newer one joins, so a later deploy may have taken its place. With notebooks-repository, a notebooks push waiting in its own group is cancelled the same way, after the site deployed: that run's jobs say which"
               exit 1
               ;;
             completed/*)
-              echo "::error::the deploy run ended [$conclusion]: $RUN_URL"
+              echo "::error::the deploy run ended [$conclusion]: $RUN_URL. With notebooks-repository, its notebooks job counts too: that run's jobs say whether the site deployed and was read back"
               exit 1
               ;;
             *)
@@ -393,6 +394,7 @@ jobs:
       cancel-in-progress: false
     steps:
       - name: Check the repository and the token
+        id: check
         env:
           REPOSITORY: ${{ inputs.notebooks-repository }}
           HAVE_TOKEN: ${{ secrets.notebooks-token != '' }}
@@ -451,7 +453,7 @@ jobs:
             echo "::error::could not clone $REPOSITORY without a token: check that it exists and is public"
             exit 1
           fi
-          branch=$(git -C "$dest" symbolic-ref --short HEAD)
+          branch=$(git -C "$dest" symbolic-ref --short -q HEAD || true)
           if [ -z "$branch" ]; then
             echo "::error::$REPOSITORY has no default branch to push to"
             exit 1
@@ -508,6 +510,7 @@ jobs:
       # on no command line and in no later step. No --force: a push that a
       # newer one beat fails, rather than overwrite it.
       - name: Push the notebooks
+        id: push
         if: steps.mirror.outputs.changed == 'true'
         env:
           TOKEN: ${{ secrets.notebooks-token }}
@@ -521,8 +524,11 @@ jobs:
           set -euo pipefail
           auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
           echo "::add-mask::$auth"
-          GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=1 \
-            GIT_CONFIG_KEY_0="http.$SERVER/.extraheader" \
-            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
-            git -C "$DIR" push --quiet origin "HEAD:$BRANCH"
+          if ! GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=1 \
+              GIT_CONFIG_KEY_0="http.$SERVER/.extraheader" \
+              GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
+              git -C "$DIR" push --quiet origin "HEAD:$BRANCH"; then
+            echo "::error::the push to $REPOSITORY ($BRANCH) was refused (git's answer is above). A 403 means notebooks-token cannot write there, or a branch rule refuses it; a rejected non-fast-forward means a push from outside this workflow landed first: re-run this job to mirror the release over it"
+            exit 1
+          fi
           echo "Pushed the $COUNT notebooks of $TAG to $REPOSITORY ($BRANCH)."

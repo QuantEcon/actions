@@ -41,7 +41,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   README names its tag. It commits only on a change, pushes without `--force`, and holds the token
   on the push step alone. A release with no notebook fails the job before anything is pushed. Its
   concurrency group is `deploy-release-notebooks-<repository>`. Without `notebooks-repository`
-  nothing changes: the job is skipped. The template carries the three lines, commented out.
+  nothing changes: the job is skipped. A rollback puts that release's notebooks back too. A refused
+  push has its own error. The template carries the three lines, commented out.
+  `deploy-release-steps` runs the job's check, mirror and push against local bare repositories.
 
 ### Changed
 - ⚠️ **BREAKING** **`deploy-release`**: a release now deploys through a run of its own, and every

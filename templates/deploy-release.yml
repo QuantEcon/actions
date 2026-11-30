@@ -13,6 +13,7 @@
 #   deploy on the release event itself, at a commit already deployed, can
 #   report success and change nothing (QuantEcon/actions#366).
 #   On a dispatch with a tag, it deploys that tag's release: the rollback.
+#   With notebooks-repository, that release's notebooks go back too.
 #     gh workflow run deploy-release.yml -f tag=publish-2026-11-27
 #   Either way the deploy is then read back from the site, and the run fails
 #   if the site does not serve it.
@@ -47,7 +48,7 @@
 #      or, narrower, a fine-grained token with Contents read and write on that
 #      repository alone. Each release then mirrors every *.ipynb under
 #      _notebooks/ into it, deleting any other file there, an environment.yml
-#      included.
+#      included. A rollback puts that release's notebooks back too.
 #
 # Versions: @v0 = the workflow at the latest 0.x release (floating). Pinning
 # it at @v0.x.y pins the workflow's jobs, but the actions inside it still run

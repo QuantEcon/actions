@@ -146,7 +146,7 @@ The calling job's `contents: read` covers the `notebooks` job, which reads the r
 1. **The tag.** It checks the release's tag, as `upload` does.
 2. **The caller's file.** It finds the workflow file that called it, from the runs API's record of the run, or from `GITHUB_WORKFLOW_REF` if that gives none.
 3. **The dispatch.** It dispatches that file on the default branch, with the release's tag as its `tag` input. GitHub's API answers with the new run's id.
-4. **The wait.** It waits for that run, for up to 55 minutes, and ends as it ended: green only if the deploy, and its check, passed. The dispatched run's link is in the log and in the run's summary.
+4. **The wait.** It waits for that run, for up to 55 minutes, and ends as it ended: green only if the deploy and its check passed, and, with `notebooks-repository`, the `notebooks` job too. So a red release run can come from the notebooks, after the site deployed and was read back: the dispatched run's jobs say which. The dispatched run's link is in the log and in the run's summary.
 
 The release's run is in no concurrency group. The dispatched run's deploy waits its turn in `pages`, and the release's run waits for it outside the group.
 
@@ -172,14 +172,14 @@ With `notebooks-repository`, the `notebooks` job runs in the run that deploys, o
 The README names the tag, so every new release makes a commit, even when its notebooks are unchanged: the repository's history records each release. Only a re-run for the same tag finds nothing to push.
 
 - **A rollback** dispatches an earlier tag, and its notebooks go back with the site.
-- **A release with no notebook** under `_notebooks/` fails the job before anything is pushed, since a mirror of it would empty the repository. The site is deployed by then, so the site is back and the notebooks are still the last ones pushed.
+- **A release with no notebook** under `_notebooks/` fails the job before anything is pushed, since a mirror of it would empty the repository. By then the site has deployed and been read back, while the companion repository keeps the last notebooks pushed.
 - **The token** reaches git on the push alone, through that command's environment, so it is in no file, on no command line and in no other step.
 
 ### Concurrency
 
 The deploy job joins the `pages` concurrency group, without cancelling, the group `publish.yml` and `restore.yml` use, so no two deploys overlap. A caller should not use that group itself, at its top level or on the calling job: GitHub's documentation says that a called workflow and its caller sharing a group with `cancel-in-progress: true` cancels the run already going, and does not say what the same group does without it. Nor should a caller set a concurrency group of its own, at its top level or on the calling job. A release's run and the run it dispatches are two runs of the same caller, so they would share the group. Without cancelling, the dispatched run would wait for the release's run, which waits for it, until the 55 minutes run out. With cancelling, the dispatched run would cancel the release's run. The template sets none.
 
-The `notebooks` job joins `deploy-release-notebooks-<notebooks-repository>`, without cancelling, so two releases' pushes to one repository never overlap, and a caller should not use that group either. One run waits while another pushes; a third run that joins then cancels the waiting one, so the latest release wins, which is right for a mirror, and the cancelled run shows as cancelled. Since the group keeps this workflow's own pushes apart, a push that is still beaten lost to one from outside it, and it fails rather than overwrite that one.
+The `notebooks` job joins `deploy-release-notebooks-<notebooks-repository>`, without cancelling, so two releases' pushes to one repository never overlap, and a caller should not use that group either. One run waits while another pushes; a third run that joins then cancels the waiting one, so the latest run wins, a rollback's included, which is right for a mirror, and the cancelled run shows as cancelled. The group keeps this workflow's own pushes apart, but a push from outside it can still land first: then this job's push fails, with its own error, rather than overwrite it.
 
 ## Troubleshooting
 
@@ -187,11 +187,11 @@ The `notebooks` job joins `deploy-release-notebooks-<notebooks-repository>`, wit
 - **Every run fails at startup, with no job run, a rollback's too.** The calling job does not grant a permission the workflow's jobs ask for: add `actions: write` beside `contents: read`, `pages: write` and `id-token: write`, as the template has them.
 - **`… has no workflow_dispatch trigger`, or `… takes no 'tag' input`.** A release dispatches the caller on the default branch, and the copy there lacks the trigger or the input: add `workflow_dispatch` with an input named `tag`, as in the template.
 - **`… is not a workflow GitHub knows in this repository`.** The caller is not on the default branch under the name the release's run has: put it there.
-- **`the deploy run was cancelled`.** A deploy that waits in the `pages` concurrency group is cancelled when a newer one joins, so a later deploy took its place. Check which release the site now serves, and dispatch the tag if it should be this one.
+- **`the deploy run was cancelled`.** A deploy that waits in the `pages` concurrency group is cancelled when a newer one joins, so a later deploy took its place. Check which release the site now serves, and dispatch the tag if it should be this one. With `notebooks-repository`, a notebooks push that waits in its own group is cancelled the same way, after the site deployed: the dispatched run's jobs say which was cancelled.
 - **`the deploy reported success, but … does not serve this run's marker`.** GitHub reported the deploy as a success, but the site doesn't serve this run's marker. Either the deploy changed nothing, as #366 describes, or a later deploy, another release's say, has replaced the site since. Check which release the site serves first: dispatching this tag again would put it back over a newer one.
 - **The deploy job is rejected by environment protection.** The `github-pages` environment does not admit the default branch: under **Settings**, **Environments**, `github-pages`, **Deployment branches and tags**, add it.
 - **The `notebooks` job fails with "holds no notebook under `_notebooks/`".** The release's site has no notebooks: build them, and copy them in with `build-lectures`' `html-copy-notebooks`, before the release is made. The site itself is deployed.
 - **The `notebooks` job fails with "no notebooks-token secret".** The calling job sets `notebooks-repository` and passes no `notebooks-token` under `secrets:`, or passes a secret the repository doesn't have, which reads as empty.
 - **The clone fails with "could not clone … without a token".** The companion repository does not exist, or is private: create it, empty and public, or make it public.
-- **The push is refused.** A 403 means the token cannot write to the companion repository. Branch protection, or a rule requiring signed commits, on its default branch also refuses it. A rejected non-fast-forward push means a push from outside this workflow landed first: re-running the job overwrites that push with the release's notebooks.
+- **`the push to … was refused`.** A 403 means `notebooks-token` cannot write to the companion repository; branch protection, or a rule requiring signed commits, on its default branch refuses it too. A rejected non-fast-forward means a push from outside this workflow landed first: re-running the job mirrors the release over it.
 - **`restore-gh-pages` finds no archive, or two.** See its [troubleshooting](../actions/restore-gh-pages.md#troubleshooting); `asset-name` picks one of two archives.
