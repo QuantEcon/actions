@@ -1,0 +1,8 @@
+# case | answer | a phrase the error must hold
+covered | pass |
+write-all-granted | pass |
+read-all-granted | fail | asks for, actions: write
+owner-in-capitals | fail | asks for, actions: write
+top-level-permissions | fail | asks for, pages: write
+called-write-all | fail | statuses: write
+value-not-a-level | fail | is neither read-all, write-all nor a map
