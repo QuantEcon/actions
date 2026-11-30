@@ -13,6 +13,7 @@
 #   deploy on the release event itself, at a commit already deployed, can
 #   report success and change nothing (QuantEcon/actions#366).
 #   On a dispatch with a tag, it deploys that tag's release: the rollback.
+#   With notebooks-repository, that release's notebooks go back too.
 #     gh workflow run deploy-release.yml -f tag=publish-2026-11-27
 #   Either way the deploy is then read back from the site, and the run fails
 #   if the site does not serve it.
@@ -38,6 +39,16 @@
 #      workflow_dispatch input `tag`: a release dispatches it there. And at
 #      the commit each release's tag points at: a release event starts the
 #      workflow from the tagged commit.
+#   6. Only for a series whose Colab links open a companion repository, such
+#      as QuantEcon/lecture-python-intro.notebooks: uncomment the three lines
+#      below (notebooks-repository, secrets: and notebooks-token). The
+#      repository must exist and be public, and may be empty; the release's
+#      site must hold its notebooks under _notebooks/; and the secret must be
+#      a token that can push there: an organisation token that can, as below,
+#      or, narrower, a fine-grained token with Contents read and write on that
+#      repository alone. Each release then mirrors every *.ipynb under
+#      _notebooks/ into it, deleting any other file there, an environment.yml
+#      included. A rollback puts that release's notebooks back too.
 #
 # Versions: @v0 = the workflow at the latest 0.x release (floating). Pinning
 # it at @v0.x.y pins the workflow's jobs, but the actions inside it still run
@@ -70,3 +81,6 @@ jobs:
     with:
       tag: ${{ inputs.tag }}
       # asset-name: 'lecture-python-html'   # Only if a release holds two archives for its tag
+      # notebooks-repository: 'QuantEcon/lecture-python-intro.notebooks'   # Prerequisite 6
+    # secrets:
+    #   notebooks-token: ${{ secrets.QUANTECON_SERVICES_PAT }}   # Can push to notebooks-repository

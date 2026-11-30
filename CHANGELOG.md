@@ -29,6 +29,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   harness job, `publish-release-repository`, checks the tag, the release, a failed release with
   and without gh's cleanup, a re-run under the same tag, and the refusals, against a stand-in
   `gh`. (#354)
+- **`deploy-release`: the release's notebooks, mirrored into a companion repository** (#356). With
+  the new input `notebooks-repository`, such as `QuantEcon/lecture-python-intro.notebooks`, and the
+  new secret `notebooks-token`, passed by name, a job, `notebooks`, runs after `verify`, in the run
+  that deploys: on a release event, the dispatched one. It restores the release again and makes the
+  repository's default branch hold every `*.ipynb` under the site's `_notebooks/`, at its path, and
+  a README it writes, and nothing else: the README gives the site's address, the tag, the commit the
+  site was built from, and that each release replaces it. A notebook the release no longer has is
+  deleted, and so is any other file there, so a companion repository's `environment.yml` goes at the
+  first mirror. The repository must be public, and may be empty. Each new release commits, since the
+  README names its tag. It commits only on a change, pushes without `--force`, and holds the token
+  on the push step alone. A release with no notebook fails the job before anything is pushed. Its
+  concurrency group is `deploy-release-notebooks-<repository>`. Without `notebooks-repository`
+  nothing changes: the job is skipped. A rollback puts that release's notebooks back too. A refused
+  push has its own error. The template carries the three lines, commented out.
+  `deploy-release-steps` runs the job's check, mirror and push against local bare repositories.
 
 ### Changed
 - ⚠️ **BREAKING** **`deploy-release`**: a release now deploys through a run of its own, and every
