@@ -244,7 +244,7 @@ The site links an export only if its file is there when the site is built, throu
 
 **`extra-args`** is `--strict` when you leave it empty, which makes an `html` build exit 1 on any error, such as a cell that raises or a Jupyter server that does not start, and not on a warning. `error_rules` in `myst.yml` makes a warning an error. The action passes `--execute` itself, so to build without `--strict`, as for a book with pages that raise on purpose, give `extra-args: '--execute'`, which changes nothing else. `jb build`'s flags are refused.
 
-**What applies.** `nitpick` and `error-outputs` are not used. The error-output check has no mystmd version yet, nor does a check of a cell that raises in a `pdflatex` or `jupyter` build: both are [#364](https://github.com/QuantEcon/actions/issues/364). [Behaviour](#behaviour) has the table. [`build-jupyter-cache`](build-jupyter-cache.md) builds with Jupyter Book 1 only, and [`restore-jupyter-cache`](restore-jupyter-cache.md) restores the caches it saves, `_build` and its `.jupyter_cache`, so a mystmd build gains nothing from it: mystmd's execution cache is `<source-dir>/_build/execute`.
+**What applies.** `nitpick` and `error-outputs` are not used. The error-output check has no mystmd version yet, nor does a check of a cell that raises in a `pdflatex` or `jupyter` build: both are [#364](https://github.com/QuantEcon/actions/issues/364). [Behaviour](#behaviour) has the table. [`build-jupyter-cache`](build-jupyter-cache.md) builds with Jupyter Book 1 only, and [`restore-jupyter-cache`](restore-jupyter-cache.md) restores the caches it saves, `_build` and its `.jupyter_cache`, which a mystmd build does not read: mystmd's execution cache is `<source-dir>/_build/execute`.
 
 ### In the templates
 

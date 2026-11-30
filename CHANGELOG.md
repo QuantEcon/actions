@@ -32,8 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gives `-W --keep-going`, where it gave `jb build` no flags beyond `-n`. (#337)
 - **`build-jupyter-cache`**: an explicit `extra-args: ''`, or one of whitespace alone, now builds
   with `-W --keep-going`, as `build-lectures` reads it (#337). The failure issue's commands to
-  reproduce each build give the same flags, with the note that the `jupyter` command exits 0 on
-  warnings. Before, the builds and the commands alike had no flags beyond `-n`. (#369)
+  reproduce each build give the same flags, and, when the `jupyter` build failed, the note that the
+  `jupyter` command exits 0 on warnings. Before, the builds and the commands alike had no flags beyond `-n`. (#369)
 
 ## [0.23.0] - 2026-11-30
 

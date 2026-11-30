@@ -605,7 +605,8 @@ runs:
           // <source-dir>/_build (#229). An extra-args that splits into no
           // words is build-lectures' own default, which the builds ran with:
           // -W --keep-going on jb1 (#337, #369). bjc-alert reads that value
-          // from build-lectures' check step, so the two cannot drift apart.
+          // from build-lectures' check step, so the harness fails if the two
+          // drift apart.
           const given = (process.env.EXTRA_ARGS || '').split(/\s+/).filter(Boolean);
           const extraArgs = given.length ? given : ['-W', '--keep-going'];
           const flags = [
