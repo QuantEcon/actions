@@ -11,7 +11,7 @@ Its jobs:
 
 - **`dispatch`**, in a release's run only, makes that dispatch and waits. It holds `actions: write`, and nothing else.
 - **`upload`** restores the release's site with [`restore-gh-pages`](../actions/restore-gh-pages.md), which checks the archive's SHA-256 before extracting it, writes a marker file new to the run into it, and uploads it with `publish-gh-pages`' `mode: upload`. It has read access alone.
-- **`deploy`** deploys that upload with `publish-gh-pages`' `mode: deploy`, in the `github-pages` environment, and does nothing else. If the deploy fails, **Re-run failed jobs** re-runs this job alone, and it finds the one upload, which is kept for a day; after that, dispatch the tag again.
+- **`deploy`** deploys that upload with `publish-gh-pages`' `mode: deploy`, in the `github-pages` environment, and does nothing else. If the deploy fails, **Re-run failed jobs** re-runs this job and `verify` after it, and finds the one upload, which is kept for a day; after that, dispatch the tag again.
 - **`verify`** fetches the marker from the deployed site, and fails if the site does not serve it. It holds no permission.
 
 None runs repository or notebook code.
@@ -111,7 +111,7 @@ On a release event `inputs.tag` is empty: the workflow dispatches this file with
 3. **The dispatch.** It dispatches that file on the default branch, with the release's tag as its `tag` input. GitHub's API answers with the new run's id.
 4. **The wait.** It waits for that run, for up to 55 minutes, and ends as it ended: green only if the deploy, and its check, passed. The dispatched run's link is in the log and in the run's summary.
 
-The dispatch job is in no concurrency group. The dispatched run's deploy waits its turn in `pages`, and the release's run waits for it there.
+The release's run is in no concurrency group. The dispatched run's deploy waits its turn in `pages`, and the release's run waits for it outside the group.
 
 The release's run deploys nothing itself, so its `page-url` and `commit` outputs are empty; the dispatched run's are the deploy's.
 
@@ -125,7 +125,7 @@ Inside a called workflow, `./` paths name the caller's checkout, so this workflo
 
 ### Concurrency
 
-The deploy job joins the `pages` concurrency group, without cancelling, the group `publish.yml` and `restore.yml` use, so no two deploys overlap. A caller should not use that group itself, at its top level or on the calling job: GitHub's documentation says that a called workflow and its caller sharing a group with `cancel-in-progress: true` cancels the run already going, and does not say what the same group does without it. The template sets none.
+The deploy job joins the `pages` concurrency group, without cancelling, the group `publish.yml` and `restore.yml` use, so no two deploys overlap. A caller should not use that group itself, at its top level or on the calling job: GitHub's documentation says that a called workflow and its caller sharing a group with `cancel-in-progress: true` cancels the run already going, and does not say what the same group does without it. Nor should a caller set a concurrency group of its own, at its top level or on the calling job. A release's run and the run it dispatches are two runs of the same caller, so they would share the group. Without cancelling, the dispatched run would wait for the release's run, which waits for it, until the 55 minutes run out. With cancelling, the dispatched run would cancel the release's run. The template sets none.
 
 ## Troubleshooting
 
@@ -134,6 +134,6 @@ The deploy job joins the `pages` concurrency group, without cancelling, the grou
 - **`… has no workflow_dispatch trigger`, or `… takes no 'tag' input`.** A release dispatches the caller on the default branch, and the copy there lacks the trigger or the input: add `workflow_dispatch` with an input named `tag`, as in the template.
 - **`… is not a workflow GitHub knows in this repository`.** The caller is not on the default branch under the name the release's run has: put it there.
 - **`the deploy run was cancelled`.** A deploy that waits in the `pages` concurrency group is cancelled when a newer one joins, so a later deploy took its place. Check which release the site now serves, and dispatch the tag if it should be this one.
-- **`the deploy reported success, but … does not serve this run's marker`.** GitHub reported the deploy as a success, and the site did not change, as #366 describes. Dispatch the tag again, by hand.
+- **`the deploy reported success, but … does not serve this run's marker`.** GitHub reported the deploy as a success, but the site doesn't serve this run's marker. Either the deploy changed nothing, as #366 describes, or a later deploy, another release's say, has replaced the site since. Check which release the site serves first: dispatching this tag again would put it back over a newer one.
 - **The deploy job is rejected by environment protection.** The `github-pages` environment does not admit the default branch: under **Settings**, **Environments**, `github-pages`, **Deployment branches and tags**, add it.
 - **`restore-gh-pages` finds no archive, or two.** See its [troubleshooting](../actions/restore-gh-pages.md#troubleshooting); `asset-name` picks one of two archives.

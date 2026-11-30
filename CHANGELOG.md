@@ -24,7 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   be on the default branch, with its `workflow_dispatch` input `tag`, and the `publish*` tag pattern
   in the `github-pages` environment is no longer needed. The new harness job `deploy-release-steps`
   runs the dispatch, its wait and the marker check against a stand-in for the Actions API and a
-  local web server, and checks that the template grants what the workflow's jobs ask for. (#366)
+  local web server, and the gate checks that each template job calling a reusable workflow grants
+  what that workflow's jobs ask for. (#366)
 
 ### Fixed
 - **`publish-gh-pages`**: a deploy that fails before it has created a deployment is now tried again,

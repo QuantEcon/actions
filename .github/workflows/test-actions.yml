@@ -330,6 +330,45 @@ jobs:
           "$RUNNER_TEMP/docs-venv/bin/python" scripts/generate-docs.py --check-examples \
             --actionlint "$RUNNER_TEMP/actionlint/actionlint"
 
+      # #366: a called workflow's jobs get no more than the calling job grants,
+      # and GitHub fails a run at startup, with no job run, when a called job
+      # asks for more, even a job that would be skipped. So each job in
+      # templates/ that calls one of this repository's reusable workflows must
+      # grant every permission that workflow's jobs ask for. In the gate, since
+      # a templates-only pull request matches IGNORED.
+      - name: Check each template that calls a reusable workflow grants what its jobs ask for
+        run: |
+          "$RUNNER_TEMP/docs-venv/bin/python" - <<'PY'
+          import glob, re, sys, yaml
+          level = {'none': 0, 'read': 1, 'write': 2}
+          name = {v: k for k, v in level.items()}
+          bad = checked = 0
+          for template in sorted(glob.glob('templates/*.yml')):
+              with open(template) as f:
+                  jobs = (yaml.safe_load(f) or {}).get('jobs') or {}
+              for job_id, job in jobs.items():
+                  m = re.match(r'quantecon/actions/(\.github/workflows/[^@]+)@', job.get('uses', ''))
+                  if not m:
+                      continue
+                  with open(m.group(1)) as f:
+                      called = yaml.safe_load(f)['jobs']
+                  asked = {}
+                  for called_job in called.values():
+                      for scope, value in (called_job.get('permissions') or {}).items():
+                          asked[scope] = max(asked.get(scope, 0), level[value])
+                  granted = job.get('permissions') or {}
+                  short = [f'{s}: {name[v]}' for s, v in sorted(asked.items()) if level[granted.get(s, 'none')] < v]
+                  checked += 1
+                  if short:
+                      print(f'::error file={template}::job {job_id} grants less than {m.group(1)} asks for, {", ".join(short)}, so every run of it would fail at startup')
+                      bad = 1
+          if checked == 0:
+              sys.exit('::error::no template calls a reusable workflow of this repository, so this check checked nothing')
+          if bad:
+              sys.exit(1)
+          print(f'✅ each of the {checked} template jobs that call a reusable workflow grants what its jobs ask for')
+          PY
+
       # #100 (review M5): this repository's own workflows, this one included,
       # which the step above never sees. With no arguments actionlint lints
       # every workflow in .github/workflows/, with any ignores in
@@ -5670,18 +5709,17 @@ jobs:
           persist-credentials: false
 
       # PyYAML, at the pin in scripts/requirements.txt, as the gate installs it.
-      # It also checks the template's calling job grants every permission the
-      # workflow's jobs ask for: GitHub fails a run at startup otherwise, even
-      # when the job that asks would be skipped (#366).
-      - name: Read the scripts, and check the template grants what the jobs ask for
+      # Whether the template grants what these jobs ask for is the gate's
+      # check, since a templates-only pull request skips this job.
+      - name: Read the scripts
         run: |
           set -euo pipefail
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check --quiet -r scripts/requirements.txt
           mkdir "$RUNNER_TEMP/dr"
-          "$RUNNER_TEMP/venv/bin/python" - .github/workflows/deploy-release.yml templates/deploy-release.yml "$RUNNER_TEMP/dr" <<'PY'
+          "$RUNNER_TEMP/venv/bin/python" - .github/workflows/deploy-release.yml "$RUNNER_TEMP/dr" <<'PY'
           import os, sys, yaml
-          wf_path, template_path, out = sys.argv[1:4]
+          wf_path, out = sys.argv[1:3]
           with open(wf_path) as f:
               jobs = yaml.safe_load(f)['jobs']
           wanted = {'dispatch': ['tag', 'caller', 'dispatch', 'wait'], 'upload': ['marker'], 'verify': ['check']}
@@ -5690,22 +5728,6 @@ jobs:
               for i in ids:
                   with open(os.path.join(out, f'{job}.{i}.sh'), 'w') as f:
                       f.write(steps[i]['run'])
-          level = {'none': 0, 'read': 1, 'write': 2}
-          asked = {}
-          for job in jobs.values():
-              for scope, value in (job.get('permissions') or {}).items():
-                  asked[scope] = max(asked.get(scope, 0), level[value])
-          with open(template_path) as f:
-              callers = [j for j in yaml.safe_load(f)['jobs'].values()
-                         if j.get('uses', '').startswith('quantecon/actions/.github/workflows/deploy-release.yml@')]
-          assert len(callers) == 1, f'{template_path} has {len(callers)} jobs calling deploy-release'
-          granted = callers[0].get('permissions') or {}
-          name = {v: k for k, v in level.items()}
-          short = [f'{s}: {name[v]}' for s, v in sorted(asked.items()) if level[granted.get(s, 'none')] < v]
-          if short:
-              print(f'::error::{template_path} grants less than deploy-release asks for, {", ".join(short)}, so every run of it would fail at startup')
-              sys.exit(1)
-          print(f'{template_path} grants {dict(granted)}, which covers what the jobs ask for, {dict((s, name[v]) for s, v in asked.items())}')
           PY
           ls "$RUNNER_TEMP/dr"
 
@@ -5785,9 +5807,10 @@ jobs:
           if ! { [ "$(status dispatch-no-id)" != 0 ] && logged dispatch-no-id 'gave no run id'; }; then show dispatch-no-id; fail "dispatch-no-id: an answer with no workflow_run_id did not fail the step"; fi
 
           # The wait: it polls until the run completes, through a failed
-          # call, and ends as the run ended.
+          # call, and ends as the run ended; it stops at its time limit, and
+          # after five failed reads in a row.
           run_json() { printf '{"id": 4242, "status": "%s", "conclusion": %s}\n' "$2" "$3" > "$1"; }
-          wait_env=(RUN_ID=4242 RUN_URL=https://github.com/QuantEcon/harness-caller/actions/runs/4242 POLL_SECONDS=0 POLL_LIMIT=6)
+          wait_env=(RUN_ID=4242 RUN_URL=https://github.com/QuantEcon/harness-caller/actions/runs/4242 POLL_SECONDS=0 POLL_LIMIT_SECONDS=60)
           c=$(case_dir wait-success)
           run_json "$c/run.1.json" queued null
           run_json "$c/run.3.json" in_progress null   # run.2.json missing: that call fails, as a 502
@@ -5803,9 +5826,13 @@ jobs:
           logged wait-cancelled 'was cancelled' || fail "wait-cancelled: the error does not say the run was cancelled"
           logged wait-failure 'ended [failure]' || fail "wait-failure: the error does not give the conclusion"
           c=$(case_dir wait-never); run_json "$c/run.1.json" in_progress null
-          step wait-never dispatch.wait.sh "${wait_env[@]}"
-          if ! { [ "$(status wait-never)" != 0 ] && logged wait-never 'had not finished'; }; then show wait-never; fail "wait-never: a run that never finished did not fail the step"; fi
-          [ "$(wc -l < "$c/calls")" -eq 6 ] || fail "wait-never: $(wc -l < "$c/calls") polls, not POLL_LIMIT's 6"
+          step wait-never dispatch.wait.sh RUN_ID=4242 RUN_URL=https://github.com/QuantEcon/harness-caller/actions/runs/4242 POLL_SECONDS=1 POLL_LIMIT_SECONDS=3
+          if ! { [ "$(status wait-never)" != 0 ] && logged wait-never 'had not finished'; }; then show wait-never; fail "wait-never: a run that never finished did not fail the step at its time limit"; fi
+          [ "$(wc -l < "$c/calls")" -ge 2 ] || fail "wait-never: $(wc -l < "$c/calls") polls in 3 seconds, one a second"
+          case_dir wait-unreadable > /dev/null   # no run.<n>.json: every read fails
+          step wait-unreadable dispatch.wait.sh "${wait_env[@]}"
+          if ! { [ "$(status wait-unreadable)" != 0 ] && logged wait-unreadable 'could not be read'; }; then show wait-unreadable; fail "wait-unreadable: a run that could never be read did not fail the step"; fi
+          [ "$(wc -l < "$RUNNER_TEMP/cases/wait-unreadable/calls")" -eq 5 ] || fail "wait-unreadable: $(wc -l < "$RUNNER_TEMP/cases/wait-unreadable/calls") reads, not 5"
 
           [ "$bad" -eq 0 ]
           echo "✅ the tag, the caller's file, the dispatch and the wait each did what their cases say"

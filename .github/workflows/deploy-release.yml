@@ -25,8 +25,8 @@
 #             access alone.
 #   deploy    publish-gh-pages deploys that artifact, in the caller's
 #             github-pages environment, and does nothing else. A deploy that
-#             fails can be re-run alone within a day, while the upload is
-#             kept; after that, dispatch the tag again.
+#             fails can be re-run, with verify after it, within a day, while
+#             the upload is kept; after that, dispatch the tag again.
 #   verify    fetches the marker from the deployed site, and fails if the
 #             site does not serve it: a deploy reported as a success that
 #             changed nothing fails here. It holds no permission.
@@ -44,9 +44,10 @@
 # nothing of the same group without it. The dispatch job stays out of it: it
 # would hold the group while the run it waits for needs it.
 #
-# The harness's dr-* jobs run the dispatch and verify jobs' scripts, which
-# it finds by their step ids, against a stand-in gh and a local web server:
-# keep each script self-contained, with what it reads in its env.
+# The harness's deploy-release-steps job runs the dispatch job's scripts,
+# upload's marker step and verify's check, which it finds by their step ids,
+# against a stand-in gh and a local web server: keep each script
+# self-contained, with what it reads in its env.
 
 name: Deploy a release to GitHub Pages, or an earlier one to roll back
 
@@ -170,13 +171,15 @@ jobs:
           {
             echo "### The deploy of $TAG"
             echo
-            echo "A release deploys through a dispatch of its own workflow on $DEFAULT_BRANCH, so that the deploy lands at a commit already deployed (#366): [run $id]($url)."
+            echo "A release deploys through a dispatch of its own workflow on $DEFAULT_BRANCH, so that the deploy lands at a commit already deployed (QuantEcon/actions#366): [run $id]($url)."
           } >> "$GITHUB_STEP_SUMMARY"
           { echo "run-id=$id"; echo "run-url=$url"; } >> "$GITHUB_OUTPUT"
 
       # It waits for the dispatched run's deploy, which may wait in turn for
-      # another deploy in the pages group. POLL_SECONDS and POLL_LIMIT are
-      # for the harness, which sets them short.
+      # another deploy in the pages group: up to 55 minutes by the clock,
+      # inside the job's 60. A run it cannot read five times in a row ends
+      # the wait. POLL_SECONDS and POLL_LIMIT_SECONDS are for the harness,
+      # which sets them short.
       - name: Wait for the deploy
         id: wait
         env:
@@ -185,14 +188,23 @@ jobs:
           RUN_URL: ${{ steps.dispatch.outputs.run-url }}
         run: |
           set -euo pipefail
-          seconds=${POLL_SECONDS:-20} limit=${POLL_LIMIT:-165}
-          status='' conclusion=''
-          for ((i = 1; i <= limit; i++)); do
+          seconds=${POLL_SECONDS:-20} limit=${POLL_LIMIT_SECONDS:-3300}
+          deadline=$((SECONDS + limit))
+          status='' conclusion='' misses=0
+          while :; do
             if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" > "$RUNNER_TEMP/deploy-run.json"; then
+              misses=0
               status=$(jq -r '.status // empty' "$RUNNER_TEMP/deploy-run.json")
               conclusion=$(jq -r '.conclusion // empty' "$RUNNER_TEMP/deploy-run.json")
               [ "$status" != completed ] || break
+            else
+              misses=$((misses + 1))
+              if [ "$misses" -ge 5 ]; then
+                echo "::error::the deploy run could not be read, five times in a row: $RUN_URL. See whether it deployed there"
+                exit 1
+              fi
             fi
+            [ "$SECONDS" -lt "$deadline" ] || break
             sleep "$seconds"
           done
           case "$status/$conclusion" in
@@ -208,7 +220,7 @@ jobs:
               exit 1
               ;;
             *)
-              echo "::error::the deploy run had not finished after $((seconds * limit / 60)) minutes, and was last [$status]: $RUN_URL"
+              echo "::error::the deploy run had not finished after $(((limit + 59) / 60)) minutes, and was last [$status]: $RUN_URL"
               exit 1
               ;;
           esac
@@ -324,5 +336,5 @@ jobs:
             fi
             [ "$i" -eq "$tries" ] || sleep "$wait"
           done
-          echo "::error::the deploy reported success, but $url does not serve this run's marker after $tries tries: the site did not change. A Pages deploy at a commit already deployed can do this (#366); deploy the tag again with a dispatch"
+          echo "::error::the deploy reported success, but $url does not serve this run's marker after $tries tries. Either the deploy changed nothing, as a Pages deploy at a commit already deployed can (QuantEcon/actions#366), or a later deploy has replaced the site since. Check which release the site serves before dispatching this tag again, which would put this one back"
           exit 1

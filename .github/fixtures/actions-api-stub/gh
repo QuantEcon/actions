@@ -12,7 +12,10 @@
 #   dispatch.json    the dispatch's answer, or
 #   dispatch.error   a message the dispatch fails with, as gh prints an API error
 #   run.<n>.json     the dispatched run's record on the n-th call, the last one
-#                    repeating; a missing one fails that call, as a 502
+#                    repeating; a missing one, or none at all, fails that call,
+#                    as a 502
+# A failed call prints the API's error body on stdout and gh's line on stderr,
+# as gh does.
 # Each call is appended to $GH_STUB_LOG as one line: the method, the endpoint,
 # then each header and field in the order given. A call this stand-in does not
 # expect, or one without GH_TOKEN, also touches $GH_STUB_LOG.misuse, so that a
@@ -44,7 +47,11 @@ while [ "$#" -gt 0 ]; do
 done
 { printf '%s %s' "$method" "$endpoint"; [ "${#extras[@]}" -eq 0 ] || printf ' | %s' "${extras[@]}"; printf '\n'; } >> "$GH_STUB_LOG"
 
-fail() { echo "gh: $1" >&2; exit 1; }
+fail() {
+  jq -cn --arg m "${1% (HTTP *}" --arg s "${1##*HTTP }" '{message: $m, status: ($s | rtrimstr(")"))}'
+  echo "gh: $1" >&2
+  exit 1
+}
 repo="repos/$GITHUB_REPOSITORY"
 case "$method $endpoint" in
   "GET $repo/actions/runs/$GITHUB_RUN_ID")
@@ -61,7 +68,7 @@ case "$method $endpoint" in
     n=$(( $(cat "$GH_STUB_DIR/.run-calls" 2> /dev/null || echo 0) + 1 ))
     echo "$n" > "$GH_STUB_DIR/.run-calls"
     last=$(find "$GH_STUB_DIR" -maxdepth 1 -name 'run.*.json' | sed 's/.*run\.\([0-9]*\)\.json/\1/' | sort -n | tail -1)
-    [ -n "$last" ] || misuse "no run.<n>.json for the dispatched run"
+    [ -n "$last" ] || fail "Server Error (HTTP 502)"
     [ "$n" -le "$last" ] || n=$last
     [ -f "$GH_STUB_DIR/run.$n.json" ] || fail "Server Error (HTTP 502)"
     cat "$GH_STUB_DIR/run.$n.json"
