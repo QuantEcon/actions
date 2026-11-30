@@ -1,0 +1,18 @@
+name: 'deploy-pages stand-in'
+description: >-
+  Stands in for actions/deploy-pages in the harness's publish-deploy-retry job,
+  which has no Pages site to deploy to. A Node action, as the real one is, so
+  that its outputs and its failure reach the steps after it the same way. Each
+  call takes the next word of the plan in the directory PAGES_STAND_IN names, and
+  appends a line to the calls file there. See index.js.
+inputs:
+  artifact_name:
+    description: 'As deploy-pages: the name of the artifact to deploy.'
+    required: false
+    default: 'github-pages'
+outputs:
+  page_url:
+    description: 'As deploy-pages: set once a deployment is created, whether or not it then succeeds.'
+runs:
+  using: 'node24'
+  main: 'index.js'
