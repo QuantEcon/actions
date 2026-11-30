@@ -139,20 +139,26 @@ The gate does not reach:
   with a throwaway workflow on a canary branch, or for `preview-workers` a canary PR as above;
 - the `deploy-release` reusable workflow, which the gate does not call. Stage it with a caller on
   the canary's `main` pinned to `quantecon/actions/.github/workflows/deploy-release.yml@vX.Y.Z`,
-  and dispatch it on `main`: GitHub documents that a dispatch needs the workflow on the default
-  branch, and the canary's `github-pages` environment admits only `main` and `publish*` tags. A
-  release that a person publishes, or re-publishes, tests the release event, if its tag's commit
-  has the caller. Until #366 is fixed, a release-event deploy at a commit already deployed can be
-  dropped while marked success, so that proof needs a tag at a commit not yet deployed. In the
-  canary no route gives one yet: its `publish.yml` deploys each `publish*` tag's commit when the
-  tag is pushed, so a re-published release is that case, and a release made by hand on a new tag
-  fails until `publish.yml` attaches the site. So until #366 is fixed, the release event isn't
-  proven there; say so in the release PR. Check what the site serves by files nobody has
-  requested yet, since the Pages CDN ignores a query string. While the caller is pinned, the
-  canary's drift check is red on it, and a scheduled watch reports that, so keep the pinned
-  window short. Once `v0` has moved, move the caller's pin to `@v0`, dispatch it once through
-  `@v0`, and let step 6's `publish.yml` leave the site on a marked build. Its
-  actions still run at `v0`, so a release that also changes an action ships the action first;
+  whose calling job grants `actions: write` beside `contents: read`, `pages: write` and
+  `id-token: write`: without it every run fails at startup, a rollback's too. A dispatch on `main`
+  tests the rollback, and needs the workflow on the default branch. A release that a person
+  publishes, or re-publishes, tests the release event, if its tag's commit has the same pinned
+  caller. Its run deploys nothing itself: it dispatches the caller on `main` with the tag and
+  waits, and the dispatched run's `verify` reads that deploy's marker back from the site. So a
+  green release run is a deploy that landed, at a commit already deployed included, which a
+  re-published release in the canary always is (#366). Check, and report in the release PR:
+  1. two release-event publishes on one day at the same commit: each release run green, each
+     dispatched run's `verify` passing, and the site serving the second, read by a file nobody
+     has requested yet, since the Pages CDN ignores a query string;
+  2. a rollback dispatch that deploys in its own run, with no `dispatch` job, and `verify`
+     passing;
+  3. a release for a tag that does not start with `publish-`, which runs nothing;
+  4. optionally, the caller without `actions: write`, which fails at startup with no job run.
+
+  While the caller is pinned, the canary's drift check is red on it, and a scheduled watch reports
+  that, so keep the pinned window short. Once `v0` has moved, move the caller's pin to `@v0`,
+  dispatch it once through `@v0`, and let step 6's `publish.yml` leave the site on a marked build.
+  Its actions still run at `v0`, so a release that also changes an action ships the action first;
 - a scenario of the release's own, such as a cache restored across several pushes;
 - how consumers fetch the actions by tag. The gate runs them from a checkout, and rewrites
   `build-jupyter-cache`'s four nested `@v0` calls to that checkout, so its siblings run at the

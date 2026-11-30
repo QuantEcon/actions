@@ -2,15 +2,19 @@
 
 > This describes `main`. For the version you pin, open the manual at that tag. Changes not yet released are under `[Unreleased]` in the [CHANGELOG](https://github.com/QuantEcon/actions/blob/main/CHANGELOG.md).
 
-A reusable workflow that deploys one of the repository's releases to GitHub Pages: the site [`publish-gh-pages`](../actions/publish-gh-pages.md) attached to it as an archive, a checksum and a manifest. It runs in two jobs:
+A reusable workflow that deploys one of the repository's releases to GitHub Pages: the site [`publish-gh-pages`](../actions/publish-gh-pages.md) attached to it as an archive, a checksum and a manifest. A repository calls it from a short workflow of its own, [`deploy-release.yml`](https://github.com/QuantEcon/actions/blob/main/templates/deploy-release.yml), which runs it in two cases:
 
-- **`upload`** restores the release's site with [`restore-gh-pages`](../actions/restore-gh-pages.md), which checks the archive's SHA-256 before extracting it, and uploads it with `publish-gh-pages`' `mode: upload`. It has read access alone.
-- **`deploy`** deploys that upload with `publish-gh-pages`' `mode: deploy`, in the `github-pages` environment, and does nothing else. If the deploy fails, **Re-run failed jobs** re-runs this job alone, and it finds the one upload, which is kept for a day; after that, dispatch the tag again.
-
-Neither job runs repository or notebook code. A repository calls it from a short workflow of its own, [`deploy-release.yml`](https://github.com/QuantEcon/actions/blob/main/templates/deploy-release.yml), which runs it in two cases:
-
-- **A release is published** for a tag that starts with `publish-`: that release is deployed. A release for any other tag deploys nothing.
+- **A release is published** for a tag that starts with `publish-`: that release is deployed, through a run of its own. The release's run dispatches the caller's workflow on the default branch with the release's tag, waits for that run, and ends as it ended; see [A release deploys through a dispatch](#a-release-deploys-through-a-dispatch). A release for any other tag deploys nothing.
 - **A dispatch names a tag:** that tag's release is deployed. Deploying an earlier release this way is the rollback, and every past publish is a point to roll back to.
+
+Its jobs:
+
+- **`dispatch`**, in a release's run only, makes that dispatch and waits. It holds `actions: write`, and nothing else.
+- **`upload`** restores the release's site with [`restore-gh-pages`](../actions/restore-gh-pages.md), which checks the archive's SHA-256 before extracting it, writes a marker file new to the run into it, and uploads it with `publish-gh-pages`' `mode: upload`. It has read access alone.
+- **`deploy`** deploys that upload with `publish-gh-pages`' `mode: deploy`, in the `github-pages` environment, and does nothing else. If the deploy fails, **Re-run failed jobs** re-runs this job and `verify` after it, and finds the one upload, which is kept for a day; after that, dispatch the tag again.
+- **`verify`** fetches the marker from the deployed site, and fails if the site does not serve it. It holds no permission.
+
+None runs repository or notebook code.
 
 ## When to use it
 
@@ -22,12 +26,12 @@ Use it when the site is built somewhere else and reaches the repository as a rel
 
 ## Requirements
 
-- **Runner.** GitHub's hosted `ubuntu-latest`, which both jobs name. `restore-gh-pages` needs the GitHub CLI `gh`, which the QuantEcon images do not have.
+- **Runner.** GitHub's hosted `ubuntu-latest`, which every job names. `restore-gh-pages` needs the GitHub CLI `gh`, which the QuantEcon images do not have.
 - **Node.** None.
-- **Permissions.** The calling job grants what the workflow's jobs may have, and a called workflow gets no more than that: `contents: read` to read the release, and `pages: write` and `id-token: write` for the deploy. The template's job sets all three.
+- **Permissions.** The calling job grants what the workflow's jobs may have, and a called workflow gets no more than that: `contents: read` to read the release, `actions: write` for the dispatch a release makes, and `pages: write` and `id-token: write` for the deploy. The template's job sets all four. A calling job that grants less fails every run at startup, with no job run, a rollback's too, since GitHub checks each called job's permissions before the run, even a job that would be skipped. [Security](../security.md#each-job-holds-only-what-it-needs) says what `actions: write` allows.
 - **Secrets.** None. It reads the release with the job's own token.
-- **Files in your repository.** The caller, `.github/workflows/deploy-release.yml`, and releases that hold the site, as `publish-gh-pages`' `mode: release` makes them.
-- **Repository settings.** Under **Settings**, **Pages**, **Source** is **GitHub Actions**. Under **Settings**, **Environments**, `github-pages`, **Deployment branches and tags** admits the tag pattern `publish*` beside the default branch: a release event runs on its tag, and a dispatch on the default branch.
+- **Files in your repository.** The caller, `.github/workflows/deploy-release.yml`, and releases that hold the site, as `publish-gh-pages`' `mode: release` makes them. The caller must be on the default branch, under the same name, with a `workflow_dispatch` input named `tag`, since a release dispatches it there, and at the commit each release's tag points at, since a release event starts the workflow from the tagged commit.
+- **Repository settings.** Under **Settings**, **Pages**, **Source** is **GitHub Actions**. Every deploy runs on the default branch, which the `github-pages` environment admits by default, so it needs no tag pattern.
 - **Who makes the release.** A release that a workflow creates with `GITHUB_TOKEN` starts no workflow, so the release must come from a person, a GitHub App or another token.
 - **Setup outside GitHub.** None.
 
@@ -37,7 +41,7 @@ Use it when the site is built somewhere else and reaches the repository as a rel
 
 | Input | Required | Default | Description |
 |---|---|---|---|
-| `tag` | no | `''` | The tag of the release to deploy, such as `publish-2026-11-27`. Empty, the default, takes the tag of the release whose `published` event started the run. A run started by a release whose tag does not start with `publish-` deploys nothing, whatever this says. Only letters, digits, `.`, `_` and `-`, starting with a letter or a digit: any other tag, this input's or the release's, fails the job before anything is downloaded. |
+| `tag` | no | `''` | The tag of the release to deploy, such as `publish-2026-11-27`, which a dispatch must give. A run started by a release event ignores it: it dispatches the caller's workflow on the default branch with the release's own tag as that workflow's `tag` input, and the dispatched run passes it here. A release whose tag does not start with `publish-` deploys nothing. Only letters, digits, `.`, `_` and `-`, starting with a letter or a digit: any other tag, this input's or the release's, fails the job before anything is downloaded or dispatched. |
 | `asset-name` | no | `''` | The start of the release's asset names, as `restore-gh-pages` takes it. Empty, the default, takes the release's one archive for the tag. |
 
 <!-- END GENERATED -->
@@ -56,8 +60,8 @@ This workflow takes no secrets.
 
 | Output | Description |
 |---|---|
-| `page-url` | The URL of the deployed site, as GitHub Pages reports it. |
-| `commit` | The full SHA of the commit the deployed site was built from, as the release's manifest records it. Empty when the manifest gives none. |
+| `page-url` | The URL of the deployed site, as GitHub Pages reports it. Empty in a run started by a release event, which deploys through the run it dispatches: that run's is the URL. |
+| `commit` | The full SHA of the commit the deployed site was built from, as the release's manifest records it. Empty when the manifest gives none, and in a run started by a release event, which deploys through the run it dispatches. |
 
 <!-- END GENERATED -->
 
@@ -82,6 +86,7 @@ jobs:
   deploy:
     permissions:
       contents: read
+      actions: write
       pages: write
       id-token: write
     uses: quantecon/actions/.github/workflows/deploy-release.yml@v0
@@ -89,7 +94,7 @@ jobs:
       tag: ${{ inputs.tag }}
 ```
 
-On a release event `inputs.tag` is empty, and the workflow takes the release's own tag.
+On a release event `inputs.tag` is empty: the workflow dispatches this file with the release's tag, and the dispatched run passes it on as `inputs.tag`.
 
 ### In the templates
 
@@ -97,16 +102,38 @@ On a release event `inputs.tag` is empty, and the workflow takes the release's o
 
 ## Behaviour
 
+### A release deploys through a dispatch
+
+`actions/deploy-pages` names each Pages deployment after the run's commit, `GITHUB_SHA`, and has no input to change that. On a `release` event at a commit already deployed, which is every release after the first in a series whose site is built elsewhere, its deploy can report success and change nothing ([#366](https://github.com/QuantEcon/actions/issues/366), `actions/deploy-pages#383`). A deploy started by a dispatch at such a commit lands. So a release's run does not deploy:
+
+1. **The tag.** It checks the release's tag, as `upload` does.
+2. **The caller's file.** It finds the workflow file that called it, from the runs API's record of the run, or from `GITHUB_WORKFLOW_REF` if that gives none.
+3. **The dispatch.** It dispatches that file on the default branch, with the release's tag as its `tag` input. GitHub's API answers with the new run's id.
+4. **The wait.** It waits for that run, for up to 55 minutes, and ends as it ended: green only if the deploy, and its check, passed. The dispatched run's link is in the log and in the run's summary.
+
+The release's run is in no concurrency group. The dispatched run's deploy waits its turn in `pages`, and the release's run waits for it outside the group.
+
+The release's run deploys nothing itself, so its `page-url` and `commit` outputs are empty; the dispatched run's are the deploy's.
+
+### The deploy is read back
+
+`upload` writes a file into the site, `deploy-release-<run>-<attempt>.txt` at its root, holding the tag and the run, and `verify` fetches it from the deployed site, 12 times 10 seconds apart, until the body matches. A site that never serves it fails the run: a deploy GitHub reports as a success but that changed nothing is red, not green. The name is new to each run, since the Pages CDN ignores a query string and could answer an old path from its cache. The file stays on the site until the next deploy replaces the site.
+
 ### The actions it runs are the latest release
 
 Inside a called workflow, `./` paths name the caller's checkout, so this workflow names its actions as `quantecon/actions/<action>@v0`. Whatever ref a caller names for the workflow, `@v0` or `@v0.N.0`, the workflow's own jobs are that version's, and the actions they run are the latest release. A change that needs both a new action and a new workflow ships the action first, and the workflow after `v0` has moved.
 
 ### Concurrency
 
-The deploy job joins the `pages` concurrency group, without cancelling, the group `publish.yml` and `restore.yml` use, so no two deploys overlap. A caller should not use that group itself, at its top level or on the calling job: GitHub's documentation says that a called workflow and its caller sharing a group with `cancel-in-progress: true` cancels the run already going, and does not say what the same group does without it. The template sets none.
+The deploy job joins the `pages` concurrency group, without cancelling, the group `publish.yml` and `restore.yml` use, so no two deploys overlap. A caller should not use that group itself, at its top level or on the calling job: GitHub's documentation says that a called workflow and its caller sharing a group with `cancel-in-progress: true` cancels the run already going, and does not say what the same group does without it. Nor should a caller set a concurrency group of its own, at its top level or on the calling job. A release's run and the run it dispatches are two runs of the same caller, so they would share the group. Without cancelling, the dispatched run would wait for the release's run, which waits for it, until the 55 minutes run out. With cancelling, the dispatched run would cancel the release's run. The template sets none.
 
 ## Troubleshooting
 
-- **A release was published and nothing deployed.** Check that its tag starts with `publish-`, that whoever created it was not a workflow's `GITHUB_TOKEN`, and that `deploy-release.yml` exists at the commit the tag points at: a release event runs the caller from the tagged commit.
-- **The deploy job is rejected by environment protection.** The `github-pages` environment does not admit the run's ref: add the tag pattern `publish*` for a release event, or run the dispatch on the default branch.
+- **A release was published and nothing deployed.** Check that its tag starts with `publish-`, that whoever created it was not a workflow's `GITHUB_TOKEN`, and that `deploy-release.yml` exists at the commit the tag points at: a release event runs the caller from the tagged commit. If the release's run did start, its summary links the run it dispatched, which is the deploy.
+- **Every run fails at startup, with no job run, a rollback's too.** The calling job does not grant a permission the workflow's jobs ask for: add `actions: write` beside `contents: read`, `pages: write` and `id-token: write`, as the template has them.
+- **`… has no workflow_dispatch trigger`, or `… takes no 'tag' input`.** A release dispatches the caller on the default branch, and the copy there lacks the trigger or the input: add `workflow_dispatch` with an input named `tag`, as in the template.
+- **`… is not a workflow GitHub knows in this repository`.** The caller is not on the default branch under the name the release's run has: put it there.
+- **`the deploy run was cancelled`.** A deploy that waits in the `pages` concurrency group is cancelled when a newer one joins, so a later deploy took its place. Check which release the site now serves, and dispatch the tag if it should be this one.
+- **`the deploy reported success, but … does not serve this run's marker`.** GitHub reported the deploy as a success, but the site doesn't serve this run's marker. Either the deploy changed nothing, as #366 describes, or a later deploy, another release's say, has replaced the site since. Check which release the site serves first: dispatching this tag again would put it back over a newer one.
+- **The deploy job is rejected by environment protection.** The `github-pages` environment does not admit the default branch: under **Settings**, **Environments**, `github-pages`, **Deployment branches and tags**, add it.
 - **`restore-gh-pages` finds no archive, or two.** See its [troubleshooting](../actions/restore-gh-pages.md#troubleshooting); `asset-name` picks one of two archives.
