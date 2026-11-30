@@ -5473,8 +5473,9 @@ jobs:
     # the real one's tar and uploads nothing, since publish-deploy-retry's all
     # case is the run's one real mode all upload. In the copy, the marker holds
     # 6 files, and the read-back waits 1 s, not 10, under a deadline of 8 s,
-    # not 120; the release step reads a harness tag, since no pull request run
-    # is triggered by one. Each rewrite must match. A local server caches
+    # not 120; the release step and the read-back's recovery read a harness
+    # tag, since no pull request run is triggered by one. Each rewrite must
+    # match. A local server caches
     # nothing, so no case shows the cached 404; each shows instead, from the
     # server's log, that no path was asked for twice. Through the action:
     #   - dropped: [drop], the site an earlier deploy's: fails, after six
@@ -5488,13 +5489,19 @@ jobs:
     #     fails, after its six tries, with the release's three files attached,
     #     its archive holding no marker and its manifest counting the site
     #     alone;
+    #   - exists, last: a directory of the marker's name already in
+    #     build-dir: fails before the upload, and the directory is left as it
+    #     was;
     # and build-dir is as it was after every case. Then the read-back's
     # script on its own, from the copy, for its errors, which an action
-    # step's log keeps from the steps after it: a 404 names #379 and the
-    # recovery, and the release when assets were made; another body, a
-    # closed port and a server that never answers each give the
-    # could-not-be-read error, the last by the deadline, and none prints the
-    # body; no curl and no page URL each fail; a served marker passes.
+    # step's log keeps from the steps after it: a 404 names #379, the
+    # release or that none was attached, and the recovery, a new tagged
+    # commit on a tag's run and a new commit on any other, and does so
+    # whatever a ~/.curlrc says; another body, a redirect to another page, a
+    # 503, a closed port and a server that never answers each give the
+    # could-not-be-read error, naming the status and where curl ended, the
+    # last by the deadline, and none prints the body; no curl and no page
+    # URL each fail; a served marker passes.
     # Expect ::error:: annotations in this job's log from the cases that must
     # fail: the assert steps decide the job.
     name: 'publish-gh-pages: mode all reads its deploy back, fails on a dropped one after the release assets, and leaves no marker in build-dir'
@@ -5529,6 +5536,8 @@ jobs:
               (r'\bwait=10 deadline=120\n', 'wait=1 deadline=8\n'),
               (r'"\$GITHUB_REF_TYPE" != "tag"', '"$HARNESS_REF_TYPE" != "tag"'),
               (r'\bTAG=\$GITHUB_REF_NAME\n', 'TAG=$HARNESS_REF_NAME\n'),
+              # The read-back's recovery, which differs for a tag's run.
+              (r'"\$GITHUB_REF_TYPE" = tag \]', '"$HARNESS_REF_TYPE" = tag ]'),
           ]
           bad = False
           for pattern, replacement in rewrites:
@@ -5745,7 +5754,7 @@ jobs:
             || fail "build-dir is not as it was before the cases: a marker was left in it"
 
           [ "$bad" -eq 0 ] || { echo "The server's log:"; cat "$r/http.log"; exit 1; }
-          echo "✅ each try asked for a file of its own; a dropped deploy failed after the release assets, which hold no marker; a late one passed; a failed upload and the opt-out read nothing back; and build-dir was left as it was"
+          echo "✅ each try asked for a file of its own; a dropped deploy failed after the release assets, which hold no marker; a late one passed; a failed upload and the opt-out read nothing back; a marker directory already in build-dir was refused and left alone; and build-dir was left as it was"
 
       # PyYAML, at the pin in scripts/requirements.txt, as the gate installs it.
       - name: "The read-back's errors, from its script, against the same server"
@@ -5774,13 +5783,14 @@ jobs:
           done
           bash_path=$(command -v bash)
           # check CASE [VAR=VALUE...]: the script, as the action runs it, on a
-          # tag unless told otherwise; its status, log and seconds taken.
+          # tag unless told otherwise (HARNESS_REF_TYPE, which the copy reads
+          # for GITHUB_REF_TYPE); its status, log and seconds taken.
           check() {
             local c=$1 start=$SECONDS
             shift
             set +e
             env PAGE_URL="http://127.0.0.1:8473/$c/" MARKER="$marker" TRIES=6 BODY="$body" \
-              ASSETS_CREATED='' RELEASE_TAG='' GITHUB_REF_TYPE=tag \
+              ASSETS_CREATED='' RELEASE_TAG='' HARNESS_REF_TYPE=tag \
               GITHUB_ACTION_PATH="$PWD/.harness/publish-gh-pages" "$@" \
               "$bash_path" "$r/check.sh" > "$r/check-$c.log" 2>&1
             echo $? > "$r/check-$c.status"
@@ -5811,13 +5821,24 @@ jobs:
 
           # A run no tag triggered, such as a dispatch of restore.yml: no tag
           # to push again.
-          check script-drop-branch GITHUB_REF_TYPE=branch
+          check script-drop-branch HARNESS_REF_TYPE=branch
           [ "$(status script-drop-branch)" != 0 ] || fail "script-drop-branch: a 404 passed the check"
-          for s in 'start a new run' 'dispatch the workflow again' 'publish from that' 'deploys the same commit from the same event again'; do
+          for s in 'push a new commit to the default branch (git commit --allow-empty makes one) and publish from that' \
+              'A re-run, or a dispatch at the same commit, deploys the same commit again, which Pages can drop the same way'; do
             logged script-drop-branch "$s" || fail "script-drop-branch: the error does not say [$s]"
           done
           for s in 'and tag that' 'same tag'; do
             if logged script-drop-branch "$s"; then fail "script-drop-branch: the error speaks of a tag: [$s]"; fi
+          done
+
+          # A runner's ~/.curlrc with --fail would turn a 404 into curl's
+          # error 22, and the drop into a site that could not be read. The
+          # action passes -q first, so curl reads none.
+          mkdir -p "$r/curlrc"
+          echo fail > "$r/curlrc/.curlrc"
+          check script-curlrc CURL_HOME="$r/curlrc"
+          for s in 'answered 404' 'QuantEcon/actions#379'; do
+            logged script-curlrc "$s" || fail "script-curlrc: with a .curlrc saying fail, the error does not say [$s]: is curl's -q gone?"
           done
 
           check script-other
@@ -5863,12 +5884,12 @@ jobs:
           [ -z "$dup" ] || fail "script-drop: the read-back asked for [$dup] more than once"
 
           if [ "$bad" -ne 0 ]; then
-            for c in script-served script-drop script-drop-release script-drop-branch script-other script-redirect script-unavailable script-closed script-hangs script-no-curl script-no-url; do
+            for c in script-served script-drop script-drop-release script-drop-branch script-curlrc script-other script-redirect script-unavailable script-closed script-hangs script-no-curl script-no-url; do
               echo "--- $c: status $(status "$c"), $(cat "$r/check-$c.seconds") s"; show "$c"
             done
             exit 1
           fi
-          echo "✅ a 404 names #379, the recovery for a tag or another run, and the release; another body, a redirect's end, a 503, a closed port and a silent server can't be read, by the deadline, naming where curl ended and printing no body; no curl and no page URL fail; a served marker passes"
+          echo "✅ a 404 names #379, the recovery for a tag or another run, and the release, whatever a .curlrc says; another body, a redirect's end, a 503, a closed port and a silent server can't be read, by the deadline, naming where curl ended and printing no body; no curl and no page URL fail; a served marker passes"
 
   publish-release-repository:
     # #354: with release-repository and release-tag, mode release creates the

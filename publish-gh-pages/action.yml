@@ -623,7 +623,7 @@ runs:
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             msg="$msg To publish the site, push a new commit to the default branch (git commit --allow-empty makes one) and tag that, or, where this workflow also runs on workflow_dispatch, dispatch it on the default branch. Re-running this run deploys the same tag at the same commit again, which Pages can drop the same way."
           else
-            msg="$msg To publish the site, start a new run: dispatch the workflow again, where it runs on workflow_dispatch, or push a new commit to the default branch (git commit --allow-empty makes one) and publish from that. Re-running this run deploys the same commit from the same event again, which Pages can drop the same way."
+            msg="$msg To publish the site, push a new commit to the default branch (git commit --allow-empty makes one) and publish from that. A re-run, or a dispatch at the same commit, deploys the same commit again, which Pages can drop the same way."
           fi
           annotate error "$msg verify-deploy: 'false' turns this check off"
         else

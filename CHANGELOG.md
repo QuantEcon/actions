@@ -20,9 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   answer a later try for the same path with it. A 404 to the last try fails the job with an error
   naming #379 and the way to publish the site: on a run a tag triggered, a new commit on the default
   branch, tagged, or a dispatch on the default branch where the workflow has one; on any other run,
-  a new run. Any other last answer, a sign-in page
-  at the end of a redirect included, fails it with an error saying the site could not be read.
-  On a deploy that lands, the check usually passes on its first try. A new input, `verify-deploy`,
+  a new commit on the default branch, published from. Any other last answer, a sign-in page at the
+  end of a redirect included, fails it with an error saying the site could not be read, which names
+  the last status and the URL `curl` ended at, never the body. On a deploy that lands, the check
+  usually passes on its first try. A new input, `verify-deploy`,
   `'true'` by default, turns it off with `'false'`; any other value fails the job before anything
   runs, in every mode. The split modes do not read the site back. Migration: nothing, for a site
   whose deploys land and whose runner can read it. A tag at a commit already deployed now fails
