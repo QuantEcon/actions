@@ -8,24 +8,37 @@
 # templates/deploy-release.yml. The user manual's chapter is
 # docs/user/workflows/deploy-release.md.
 #
-# Two jobs, so that only the second holds the Pages permissions, and a third
-# for a series with a companion notebooks repository:
-#   upload     restore-gh-pages downloads the release's archive and checksum,
-#              checks the archive's SHA-256 and extracts the site, and
-#              publish-gh-pages uploads it as the run's github-pages artifact.
-#              It has read access alone.
-#   deploy     publish-gh-pages deploys that artifact, in the caller's
-#              github-pages environment, and does nothing else. A deploy that
-#              fails can be re-run alone within a day, while the upload is
-#              kept; after that, dispatch the tag again.
-#   notebooks  only with notebooks-repository: after the deploy, restores the
-#              release again and makes the companion repository, such as
-#              QuantEcon/lecture-python-intro.notebooks, hold every *.ipynb
-#              under the site's _notebooks/, at its path, and a README it
-#              writes, and nothing else (a mirror: a notebook the release no
-#              longer has, or any other file, is deleted there). It
-#              pushes with the notebooks-token secret, which no other job
-#              sees, and has read access alone besides.
+# A release event does not deploy in its own run (#366). deploy-pages names
+# each Pages deployment after the run's commit, and a deploy on a release
+# event, at a commit already deployed, can report success and change nothing
+# (actions/deploy-pages#383); a dispatch at such a commit deploys. So:
+#   dispatch  on a release event only: dispatches the caller's own workflow
+#             on the default branch, with the release's tag as its `tag`
+#             input, waits for that run, and ends as it ended. It holds
+#             actions: write, and runs nothing else.
+# and in every other run, the dispatched one included, three jobs, so that
+# only the second holds the Pages permissions, and a fourth for a series
+# with a companion notebooks repository:
+#   upload    restore-gh-pages downloads the release's archive and checksum,
+#             checks the archive's SHA-256 and extracts the site, a marker
+#             file new to this run is written into it, and publish-gh-pages
+#             uploads it as the run's github-pages artifact. It has read
+#             access alone.
+#   deploy    publish-gh-pages deploys that artifact, in the caller's
+#             github-pages environment, and does nothing else. A deploy that
+#             fails can be re-run, with verify after it, within a day, while
+#             the upload is kept; after that, dispatch the tag again.
+#   verify    fetches the marker from the deployed site, and fails if the
+#             site does not serve it: a deploy reported as a success that
+#             changed nothing fails here. It holds no permission.
+#   notebooks only with notebooks-repository, in the run that deploys, after
+#             verify: restores the release again and makes the companion
+#             repository, such as QuantEcon/lecture-python-intro.notebooks,
+#             hold every *.ipynb under the site's _notebooks/, at its path,
+#             and a README it writes, and nothing else (a mirror: a notebook
+#             the release no longer has, or any other file, is deleted
+#             there). It pushes with the notebooks-token secret, which no
+#             other job sees, and has read access alone besides.
 # None runs repository or notebook code.
 #
 # The actions are named as quantecon/actions/<action>@v0: in a called
@@ -37,7 +50,13 @@
 # caller should not use that group itself, at its top level or on the calling
 # job: GitHub documents that a called workflow and its caller sharing a group
 # with cancel-in-progress: true cancels the run already going, and says
-# nothing of the same group without it.
+# nothing of the same group without it. The dispatch job stays out of it: it
+# would hold the group while the run it waits for needs it.
+#
+# The harness's deploy-release-steps job runs the dispatch job's scripts,
+# upload's marker step and verify's check, which it finds by their step ids,
+# against a stand-in gh and a local web server: keep each script
+# self-contained, with what it reads in its env.
 
 name: Deploy a release to GitHub Pages, or an earlier one to roll back
 
@@ -46,11 +65,13 @@ on:
     inputs:
       tag:
         description: >-
-          The tag of the release to deploy, such as `publish-2026-11-27`. Empty, the default, takes
-          the tag of the release whose `published` event started the run. A run started by a
-          release whose tag does not start with `publish-` deploys nothing, whatever this says.
-          Only letters, digits, `.`, `_` and `-`, starting with a letter or a digit: any other tag,
-          this input's or the release's, fails the job before anything is downloaded.
+          The tag of the release to deploy, such as `publish-2026-11-27`, which a dispatch must
+          give. A run started by a release event ignores it: it dispatches the caller's workflow on
+          the default branch with the release's own tag as that workflow's `tag` input, and the
+          dispatched run passes it here. A release whose tag does not start with `publish-`
+          deploys nothing. Only letters, digits, `.`, `_` and `-`, starting with a letter or a
+          digit: any other tag, this input's or the release's, fails the job before anything is
+          downloaded or dispatched.
         type: string
         required: false
         default: ''
@@ -84,34 +105,176 @@ on:
         required: false
     outputs:
       page-url:
-        description: The URL of the deployed site, as GitHub Pages reports it.
+        description: >-
+          The URL of the deployed site, as GitHub Pages reports it. Empty in a run started by a
+          release event, which deploys through the run it dispatches: that run's is the URL.
         value: ${{ jobs.deploy.outputs.page-url }}
       commit:
         description: >-
           The full SHA of the commit the deployed site was built from, as the release's manifest
-          records it. Empty when the manifest gives none.
+          records it. Empty when the manifest gives none, and in a run started by a release
+          event, which deploys through the run it dispatches.
         value: ${{ jobs.upload.outputs.commit }}
 
 jobs:
+  dispatch:
+    # A release event deploys a publish- tag alone, and through a dispatch.
+    if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'publish-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      actions: write            # Required to dispatch the caller's workflow and read its run
+    steps:
+      - name: Check the release's tag
+        id: tag
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          # restore-gh-pages' rule, checked before anything prints the tag, so
+          # a value with a line break cannot start a workflow command (#267).
+          # The error does not echo it.
+          if ! [[ "$RELEASE_TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+            echo "::error::the tag must be letters, digits, '.', '_' and '-' only, starting with a letter or a digit"
+            exit 1
+          fi
+          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+
+      # The caller's own workflow file, which a called workflow cannot name
+      # from its own context: the runs API's path for this run, which is the
+      # caller's, or GITHUB_WORKFLOW_REF when the API gives none.
+      - name: Find the workflow that called this one
+        id: caller
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          valid='^\.github/workflows/[A-Za-z0-9._-]+\.ya?ml$'
+          path=''
+          if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > "$RUNNER_TEMP/run.json"; then
+            path=$(jq -r '.path // empty' "$RUNNER_TEMP/run.json")
+          fi
+          if ! [[ "$path" =~ $valid ]]; then
+            ref=${GITHUB_WORKFLOW_REF#"$GITHUB_REPOSITORY"/}
+            path=${ref%%@*}
+          fi
+          if ! [[ "$path" =~ $valid ]]; then
+            echo "::error::cannot tell which workflow file called this one: neither the runs API nor GITHUB_WORKFLOW_REF names one under .github/workflows/"
+            exit 1
+          fi
+          echo "This run's workflow is $path"
+          echo "file=${path##*/}" >> "$GITHUB_OUTPUT"
+
+      - name: Dispatch the deploy on the default branch
+        id: dispatch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FILE: ${{ steps.caller.outputs.file }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          # The 2026-03-10 version of the API answers with the new run's id.
+          if ! gh api -X POST -H 'X-GitHub-Api-Version: 2026-03-10' \
+              "repos/$GITHUB_REPOSITORY/actions/workflows/$FILE/dispatches" \
+              -f "ref=$DEFAULT_BRANCH" -f "inputs[tag]=$TAG" \
+              > "$RUNNER_TEMP/dispatch.json" 2> "$RUNNER_TEMP/dispatch.err"; then
+            cat "$RUNNER_TEMP/dispatch.err" >&2
+            if grep -q "workflow_dispatch" "$RUNNER_TEMP/dispatch.err"; then
+              echo "::error::$FILE on $DEFAULT_BRANCH has no workflow_dispatch trigger: a release deploys through a dispatch of this workflow on the default branch, so the copy there must have one, with a 'tag' input, as templates/deploy-release.yml does"
+            elif grep -qi "unexpected inputs" "$RUNNER_TEMP/dispatch.err"; then
+              echo "::error::$FILE on $DEFAULT_BRANCH takes no 'tag' input: its workflow_dispatch needs one, which this workflow sets to the release's tag, as templates/deploy-release.yml has it"
+            elif grep -q "HTTP 404" "$RUNNER_TEMP/dispatch.err"; then
+              echo "::error::$FILE is not a workflow GitHub knows in this repository: a release deploys through a dispatch of the workflow that called this one, so that file must also be on $DEFAULT_BRANCH"
+            else
+              echo "::error::the dispatch of $FILE on $DEFAULT_BRANCH failed (the API's answer is above)"
+            fi
+            exit 1
+          fi
+          id=$(jq -r '.workflow_run_id // empty' "$RUNNER_TEMP/dispatch.json")
+          url=$(jq -r '.html_url // empty' "$RUNNER_TEMP/dispatch.json")
+          if ! [[ "$id" =~ ^[0-9]+$ ]]; then
+            cat "$RUNNER_TEMP/dispatch.json" >&2
+            echo "::error::the dispatch of $FILE gave no run id (its answer is above), so this run cannot wait for the deploy: see that workflow's runs on $DEFAULT_BRANCH"
+            exit 1
+          fi
+          echo "Dispatched $FILE on $DEFAULT_BRANCH for $TAG: run $id, $url"
+          {
+            echo "### The deploy of $TAG"
+            echo
+            echo "A release deploys through a dispatch of its own workflow on $DEFAULT_BRANCH, so that the deploy lands at a commit already deployed (QuantEcon/actions#366): [run $id]($url)."
+          } >> "$GITHUB_STEP_SUMMARY"
+          { echo "run-id=$id"; echo "run-url=$url"; } >> "$GITHUB_OUTPUT"
+
+      # It waits for the dispatched run's deploy, which may wait in turn for
+      # another deploy in the pages group: up to 55 minutes by the clock,
+      # inside the job's 60. A run it cannot read five times in a row ends
+      # the wait. POLL_SECONDS and POLL_LIMIT_SECONDS are for the harness,
+      # which sets them short.
+      - name: Wait for the deploy
+        id: wait
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ steps.dispatch.outputs.run-id }}
+          RUN_URL: ${{ steps.dispatch.outputs.run-url }}
+        run: |
+          set -euo pipefail
+          seconds=${POLL_SECONDS:-20} limit=${POLL_LIMIT_SECONDS:-3300}
+          deadline=$((SECONDS + limit))
+          status='' conclusion='' misses=0
+          while :; do
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" > "$RUNNER_TEMP/deploy-run.json"; then
+              misses=0
+              status=$(jq -r '.status // empty' "$RUNNER_TEMP/deploy-run.json")
+              conclusion=$(jq -r '.conclusion // empty' "$RUNNER_TEMP/deploy-run.json")
+              [ "$status" != completed ] || break
+            else
+              misses=$((misses + 1))
+              if [ "$misses" -ge 5 ]; then
+                echo "::error::the deploy run could not be read, five times in a row: $RUN_URL. See whether it deployed there"
+                exit 1
+              fi
+            fi
+            [ "$SECONDS" -lt "$deadline" ] || break
+            sleep "$seconds"
+          done
+          case "$status/$conclusion" in
+            completed/success)
+              echo "The deploy succeeded: $RUN_URL"
+              ;;
+            completed/cancelled)
+              echo "::error::the deploy run was cancelled: $RUN_URL. A deploy that waits in the pages group is cancelled when a newer one joins, so a later deploy may have taken its place"
+              exit 1
+              ;;
+            completed/*)
+              echo "::error::the deploy run ended [$conclusion]: $RUN_URL"
+              exit 1
+              ;;
+            *)
+              echo "::error::the deploy run had not finished after $(((limit + 59) / 60)) minutes, and was last [$status]: $RUN_URL"
+              exit 1
+              ;;
+          esac
+
   upload:
-    # A release event deploys a publish- tag alone; a dispatch names its tag.
-    if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'publish-')
+    # A dispatch names its tag; a release event deploys through the dispatch job.
+    if: github.event_name != 'release'
     runs-on: ubuntu-latest
     permissions:
       contents: read            # Required to read the release
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
       commit: ${{ steps.restore.outputs.commit }}
+      marker: ${{ steps.marker.outputs.marker }}
+      marker-body: ${{ steps.marker.outputs.body }}
     steps:
       - name: Choose the release
         id: tag
         env:
           INPUT_TAG: ${{ inputs.tag }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
-          tag=${INPUT_TAG:-$RELEASE_TAG}
+          tag=$INPUT_TAG
           if [ -z "$tag" ]; then
-            echo "::error::no tag: pass the tag input, or call this workflow on a release event"
+            echo "::error::no tag: pass the tag input, as a dispatch of the caller's workflow does"
             exit 1
           fi
           # restore-gh-pages' rule, checked before anything prints the tag, so
@@ -130,6 +293,22 @@ jobs:
         with:
           tag: ${{ steps.tag.outputs.tag }}
           asset-name: ${{ inputs.asset-name }}
+
+      # A path new to this run and attempt, since the Pages CDN ignores a
+      # query string and could answer an old one from its cache; at the
+      # site's root, since the upload leaves out paths that start with a dot.
+      - name: Mark this deploy
+        id: marker
+        env:
+          BUILD_DIR: ${{ steps.restore.outputs.build-dir }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          marker="deploy-release-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.txt"
+          body="$TAG $GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          echo "$body" > "$BUILD_DIR/$marker"
+          echo "The deployed site must serve $marker, holding [$body]"
+          { echo "marker=$marker"; echo "body=$body"; } >> "$GITHUB_OUTPUT"
 
       - name: Upload the site for GitHub Pages
         uses: quantecon/actions/publish-gh-pages@v0
@@ -158,15 +337,50 @@ jobs:
         with:
           mode: 'deploy'
 
-  # After the deploy, so a companion repository's notebooks never run ahead of
-  # the site; a rollback's dispatch puts the earlier release's notebooks back
+  verify:
+    needs: [upload, deploy]
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      # A deploy that GitHub reports as a success can change nothing (#366),
+      # so the site must serve this run's marker. TRIES and WAIT are for the
+      # harness, which sets them short.
+      - name: Check the site serves this deploy
+        id: check
+        env:
+          PAGE_URL: ${{ needs.deploy.outputs.page-url }}
+          MARKER: ${{ needs.upload.outputs.marker }}
+          BODY: ${{ needs.upload.outputs.marker-body }}
+        run: |
+          set -uo pipefail
+          tries=${TRIES:-12} wait=${WAIT:-10}
+          if [ -z "$PAGE_URL" ] || [ -z "$MARKER" ]; then
+            echo "::error::no page URL or no marker to check, so this deploy cannot be confirmed"
+            exit 1
+          fi
+          url="${PAGE_URL%/}/$MARKER"
+          got=''
+          for ((i = 1; i <= tries; i++)); do
+            if got=$(curl -fsSL --max-time 20 "$url" 2> /dev/null) && [ "$got" = "$BODY" ]; then
+              echo "The site serves this deploy: $url"
+              exit 0
+            fi
+            [ "$i" -eq "$tries" ] || sleep "$wait"
+          done
+          echo "::error::the deploy reported success, but $url does not serve this run's marker after $tries tries. Either the deploy changed nothing, as a Pages deploy at a commit already deployed can (QuantEcon/actions#366), or a later deploy has replaced the site since. Check which release the site serves before dispatching this tag again, which would put this one back"
+          exit 1
+
+  # After verify, so a companion repository's notebooks never run ahead of a
+  # site that did not land, and so only in the run that deploys: on a release
+  # event, the release's run only dispatches, and this job is skipped with
+  # upload. A rollback's dispatch puts the earlier release's notebooks back
   # too. It restores the release again, with its checksum check, rather than
   # take the site from the upload job. The companion repository is public, as
   # Colab needs, so the clone uses no token; the token reaches git on the push
   # alone, through that command's environment, never on a command line or in
   # .git/config.
   notebooks:
-    needs: [upload, deploy]
+    needs: [upload, deploy, verify]
     if: inputs.notebooks-repository != ''
     runs-on: ubuntu-latest
     permissions:
