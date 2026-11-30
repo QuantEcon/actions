@@ -211,13 +211,14 @@ jobs:
               ;;
           esac
 
+          # Each path after '  - ', as restore-gh-pages lists names (#362).
           echo "Changed files ($(wc -l < "$FILES")):"
-          sed 's/^/  /' "$FILES"
+          sed 's/^/  - /' "$FILES"
 
           if grep -Evq "$IGNORED" "$FILES"; then
             echo "relevant=true" >> "$GITHUB_OUTPUT"
             echo "these changed paths are not provably irrelevant:"
-            grep -Ev "$IGNORED" "$FILES" | sed 's/^/  /'
+            grep -Ev "$IGNORED" "$FILES" | sed 's/^/  - /'
           else
             echo "relevant=false" >> "$GITHUB_OUTPUT"
             echo "every changed path is on the ignore list — the harness does not apply"
@@ -329,6 +330,130 @@ jobs:
         run: |
           "$RUNNER_TEMP/docs-venv/bin/python" scripts/generate-docs.py --check-examples \
             --actionlint "$RUNNER_TEMP/actionlint/actionlint"
+
+      # #366: a called workflow's jobs get no more than the calling job grants,
+      # and GitHub fails a run at startup, with no job run, when a called job
+      # asks for more, even a job that would be skipped. So each job in
+      # templates/ that calls one of this repository's reusable workflows must
+      # grant every permission that workflow's jobs ask for: each job's own
+      # permissions:, or the workflow's when the job sets none. read-all and
+      # write-all count as every scope, a calling job with none takes its
+      # template's, and GitHub matches the owner and repository in a uses:
+      # line in any case. In the gate, since a
+      # templates-only pull request matches IGNORED. The cases in
+      # .github/fixtures/template-permissions/ run first, each with a known
+      # answer, so a check that stops seeing a shortfall fails here.
+      - name: Check each template that calls a reusable workflow grants what its jobs ask for
+        run: |
+          set -euo pipefail
+          check="$RUNNER_TEMP/template-permissions.py"
+          cat > "$check" <<'PY'
+          import glob, os, re, sys, yaml
+          templates_dir, workflows_dir = sys.argv[1:3]
+          # Every scope a permissions: block can name, as actionlint 1.7.12
+          # lists them, for read-all and write-all.
+          SCOPES = ['actions', 'artifact-metadata', 'attestations', 'checks', 'contents', 'deployments',
+                    'discussions', 'id-token', 'issues', 'models', 'packages', 'pages', 'pull-requests',
+                    'repository-projects', 'security-events', 'statuses']
+          level = {'none': 0, 'read': 1, 'write': 2}
+          name = {v: k for k, v in level.items()}
+
+          def esc(text):
+              """A workflow command's data, with its line breaks kept."""
+              return str(text).replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+
+          def scopes(value, where):
+              """A permissions: value as {scope: level}, or None when it is not set."""
+              if value is None:
+                  return None
+              if value in ('read-all', 'write-all'):
+                  return dict.fromkeys(SCOPES, level[value.split('-')[0]])
+              if value == {} or value == '':
+                  return {}
+              if not isinstance(value, dict) or any(not isinstance(v, str) or v not in level for v in value.values()):
+                  raise ValueError(f'{where}: permissions: [{value}] is neither read-all, write-all nor a map of scopes to read, write or none')
+              return {s: level[v] for s, v in value.items()}
+
+          def load(path):
+              """A workflow file as a mapping: an empty one is {}, anything else not a mapping is refused."""
+              with open(path) as f:
+                  doc = yaml.safe_load(f)
+              if doc is None:
+                  return {}
+              if not isinstance(doc, dict):
+                  raise ValueError(f'{path} is not a mapping')
+              return doc
+
+          bad = checked = 0
+          for template in sorted(glob.glob(os.path.join(templates_dir, '*.yml'))):
+              try:
+                  doc = load(template)
+                  # A calling job with no permissions: of its own takes its
+                  # workflow's, and with neither, gets none.
+                  template_top = scopes(doc.get('permissions'), template)
+                  for job_id, job in (doc.get('jobs') or {}).items():
+                      if not isinstance(job, dict):
+                          continue
+                      m = re.match(r'quantecon/actions/(\.github/workflows/[^@/]+)@', str(job.get('uses', '')), re.I)
+                      if not m:
+                          continue
+                      path = os.path.join(workflows_dir, os.path.basename(m.group(1)))
+                      called = load(path)
+                      # A called job with no permissions: of its own takes its
+                      # workflow's; one with its own, even {}, replaces them.
+                      top = scopes(called.get('permissions'), path)
+                      asked = {}
+                      for called_id, called_job in (called.get('jobs') or {}).items():
+                          if not isinstance(called_job, dict):
+                              continue
+                          own = scopes(called_job.get('permissions'), f'{path}, job {called_id}')
+                          for s, v in ((own if own is not None else top) or {}).items():
+                              asked[s] = max(asked.get(s, 0), v)
+                      own = scopes(job.get('permissions'), f'{template}, job {job_id}')
+                      granted = (own if own is not None else template_top) or {}
+                      short = [f'{s}: {name[v]}' for s, v in sorted(asked.items()) if granted.get(s, 0) < v]
+                      checked += 1
+                      if short:
+                          message = f'job {job_id} grants less than {path} asks for, {", ".join(short)}, so every run of it would fail at startup'
+                          print(f'::error file={template}::{esc(message)}')
+                          bad = 1
+              except (OSError, ValueError, AttributeError, TypeError, yaml.YAMLError) as e:
+                  message = f'cannot check what {template} grants: {e}'
+                  print(f'::error file={template}::{esc(message)}')
+                  bad = 1
+          if checked == 0 and not bad:
+              print(f'::error::no template in {templates_dir} calls a reusable workflow of this repository, so this check checked nothing')
+              sys.exit(1)
+          if bad:
+              sys.exit(1)
+          print(f'✅ each of the {checked} template jobs that call a reusable workflow grants what its jobs ask for')
+          PY
+          py="$RUNNER_TEMP/docs-venv/bin/python"
+
+          # The self-test: each case's answer, and for a refusal its message.
+          fx=.github/fixtures/template-permissions
+          bad=0 n=0
+          while IFS='|' read -r name want phrase; do
+            name=${name//[[:space:]]/} want=${want//[[:space:]]/}
+            phrase=${phrase#"${phrase%%[![:space:]]*}"}
+            phrase=${phrase%"${phrase##*[![:space:]]}"}
+            [ -n "$name" ] && [ "${name:0:1}" != '#' ] || continue
+            n=$((n + 1))
+            log="$RUNNER_TEMP/template-permissions-$name.log"
+            if "$py" "$check" "$fx/cases/$name" "$fx/workflows" > "$log" 2>&1; then got=pass; else got=fail; fi
+            if [ "$got" != "$want" ] || { [ "$want" = fail ] && ! grep -qF -- "$phrase" "$log"; }; then
+              sed 's/::/: :/' "$log"
+              echo "::error::template-permissions self-test, case $name: expected [$want${phrase:+, with \"$phrase\"}], got [$got] (its output is above)"
+              bad=1
+            else
+              echo "✓ $name: $got"
+            fi
+          done < "$fx/cases.txt"
+          [ "$n" -ge 13 ] || { echo "::error::the self-test read $n cases from $fx/cases.txt, not 13 or more"; exit 1; }
+          [ "$bad" -eq 0 ]
+
+          # The repository's own templates.
+          "$py" "$check" templates .github/workflows
 
       # #100 (review M5): this repository's own workflows, this one included,
       # which the step above never sees. With no arguments actionlint lints
@@ -1498,9 +1623,38 @@ jobs:
 
       # #243: upload-artifact skips hidden paths unless include-hidden-files is
       # set, even a path it is given by name, so the artifact used to hold the
-      # reports alone. The upload finished in an earlier step, so a download in
-      # the same job finds it.
+      # reports alone. The upload finished in an earlier step, but the
+      # artifact service's listing can lag it by seconds, as deploy-pages'
+      # does (#359), so a download that misses is tried again after 15 s and
+      # 60 s. The third miss fails the job.
       - name: Download the failure artifact
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: build-fail-guard-reports
+          path: ${{ runner.temp }}/failure-reports
+
+      - name: Wait 15 s, if the download missed
+        if: steps.download.outcome == 'failure'
+        run: sleep 15
+
+      - name: Download the failure artifact, second attempt
+        id: download-2
+        if: steps.download.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: build-fail-guard-reports
+          path: ${{ runner.temp }}/failure-reports
+
+      - name: Wait 60 s, if it missed again
+        if: steps.download-2.outcome == 'failure'
+        run: sleep 60
+
+      - name: Download the failure artifact, third attempt
+        id: download-3
+        if: steps.download-2.outcome == 'failure'
         uses: actions/download-artifact@v8
         with:
           name: build-fail-guard-reports
@@ -2800,10 +2954,18 @@ jobs:
   #
   # The hit is proved offline: a stand-in for apt's proxy refuses and records
   # every request, and must record none. The key hashes the installed
-  # packages, so the hit job can only expect an exact hit on the seed's
-  # runner image. During a runner image rollout the two can differ, and the
-  # hit job then checks the fallback install instead, with a notice, rather
-  # than fail.
+  # packages, so the hit job can only expect an exact hit on a runner with
+  # the seed's image and installed packages, which each seed records with
+  # .github/fixtures/setup-latex/host-hash.sh. Two runners can differ in
+  # either: the image during a runner image rollout, and the packages on one
+  # image, since GitHub runs it on Azure and on AWS, each with its own kernel,
+  # agents and microcode (#368). The hit job then checks the fallback install
+  # instead, with a notice and the list of packages that differ, rather than
+  # fail. A host hash that differs while the packages match fails instead:
+  # the key would then depend on something no two runners share. Each seed
+  # records both, with host-hash.sh and host-packages.sh. latex-hit-other-host
+  # makes the packages differ on purpose, so that path runs on every run, and
+  # checks the guard.
 
   latex-seed:
     name: 'setup-latex: a miss downloads, installs, and saves the cache'
@@ -2815,19 +2977,35 @@ jobs:
       LATEX_CV: harness.${{ github.run_id }}.${{ github.run_attempt }}
     outputs:
       image: ${{ steps.image.outputs.image }}
+      host-hash: ${{ steps.image.outputs.host-hash }}
+      packages: ${{ steps.image.outputs.packages }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - name: Record the runner image, and check it has no TeX
+      # Before the action: host-hash.sh empties its archive directory.
+      - name: Record the runner image, host hash and installed packages, and check it has no TeX
         id: image
         run: |
+          set -euo pipefail
           echo "image=${ImageOS:-unknown}/${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+          hash=$(bash .github/fixtures/setup-latex/host-hash.sh)
+          packages=$(bash .github/fixtures/setup-latex/host-packages.sh "$RUNNER_TEMP/seed-packages.txt")
+          { echo "host-hash=$hash"; echo "packages=$packages"; } >> "$GITHUB_OUTPUT"
           if command -v pdflatex; then
             echo "::error::pdflatex is on the runner image already, so this job cannot tell whether the action installed it"
             exit 1
           fi
+
+      # For the hit jobs' notice, which prints how their packages differ.
+      - name: Upload the seed's installed packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: latex-seed-packages
+          path: ${{ runner.temp }}/seed-packages.txt
+          retention-days: 1
+          if-no-files-found: error
 
       - name: setup-latex, cold
         id: latex
@@ -2863,12 +3041,17 @@ jobs:
           restore-keys: ${{ steps.prefix.outputs.prefix }}
           lookup-only: true
 
-      - name: Assert the action saved it
+      # The hit jobs compare host-hash.sh's hash with the seed's, so it must
+      # be the one the action put in its key.
+      - name: Assert the action saved it, under the host hash host-hash.sh gives
         env:
           MATCHED: ${{ steps.lookup.outputs.cache-matched-key }}
+          HOST_HASH: ${{ steps.image.outputs.host-hash }}
         run: |
           [ -n "$MATCHED" ] || { echo "::error::no cache under this run's prefix: the action did not save after the miss"; exit 1; }
-          echo "✅ saved as $MATCHED"
+          [ "${MATCHED##*-}" = "$HOST_HASH" ] \
+            || { echo "::error::the action saved under [$MATCHED], whose host hash is not host-hash.sh's [$HOST_HASH]: the hit jobs would compare the wrong thing"; exit 1; }
+          echo "✅ saved as $MATCHED, under the host hash host-hash.sh gives"
 
   latex-hit:
     name: 'setup-latex: an exact hit installs from the cache and contacts no mirror'
@@ -2882,11 +3065,22 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: On the seed's image, put a refusing stand-in in front of every mirror
+      # Only for the notice's list of what differs, so a miss here is not a
+      # failure: the comparison itself uses the seed's outputs.
+      - name: Download the seed's installed packages
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: latex-seed-packages
+          path: ${{ runner.temp }}/seed
+
+      - name: On the seed's image and packages, put a refusing stand-in in front of every mirror
         id: offline
         env:
           SEED_IMAGE: ${{ needs.latex-seed.outputs.image }}
-        run: bash .github/fixtures/setup-latex/refuse-mirrors.sh "$SEED_IMAGE"
+          SEED_HOST_HASH: ${{ needs.latex-seed.outputs.host-hash }}
+          SEED_PACKAGES: ${{ needs.latex-seed.outputs.packages }}
+        run: bash .github/fixtures/setup-latex/refuse-mirrors.sh "$SEED_IMAGE" "$SEED_HOST_HASH" "$SEED_PACKAGES" "$RUNNER_TEMP/seed/seed-packages.txt"
 
       - name: setup-latex, warm
         id: latex
@@ -2902,7 +3096,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$SAME" = true ]; then
-            [ "$CACHE_HIT" = true ] || { echo "::error::cache-hit: expected [true] on the seed's image with the seed's list, got [$CACHE_HIT]: the key is not the same on two runners of one image"; exit 1; }
+            [ "$CACHE_HIT" = true ] || { echo "::error::cache-hit: expected [true] with the seed's image, installed packages and list, got [$CACHE_HIT]: the key is not the same on two runners that should share it"; exit 1; }
             log="$RUNNER_TEMP/apt-proxy.log"
             if [ -s "$log" ]; then
               cat "$log"
@@ -2916,8 +3110,101 @@ jobs:
           if [ "$SAME" = true ]; then
             echo "✅ an exact hit: installed from the cache with no request to any mirror, and the maintainer scripts ran"
           else
-            echo "✅ a fallback restore on another runner image installed working TeX"
+            echo "✅ a fallback restore on a runner unlike the seed's installed working TeX"
           fi
+
+  latex-hit-other-host:
+    # #368: runners of one image can hold different packages, and the hit
+    # jobs must then check the fallback install, not fail. Which runner a job
+    # gets is chance, so this job makes its packages differ from the seed's:
+    # it installs a package of its own, built here, with no download, which
+    # changes the host hash and nothing else. refuse-mirrors.sh must then see
+    # the difference, and the action restore the seed's archives through the
+    # fallback and install working TeX. First, before the package is
+    # installed, it checks refuse-mirrors.sh's guard: a host hash that differs
+    # while the packages match must fail, since the key would then depend on
+    # something no two runners share.
+    name: 'setup-latex: on a runner with other packages installed, the hit test checks the fallback install'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: latex-seed
+    env:
+      LATEX_CV: harness.${{ github.run_id }}.${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: The guard, with this runner's packages and another host hash, must fail
+        run: |
+          set -euo pipefail
+          packages=$(bash .github/fixtures/setup-latex/host-packages.sh "$RUNNER_TEMP/own-packages.txt")
+          image="${ImageOS:-unknown}/${ImageVersion:-unknown}"
+          # Its own output file and log, so neither its outputs nor its
+          # expected error reach this job's.
+          if GITHUB_OUTPUT="$RUNNER_TEMP/guard.out" bash .github/fixtures/setup-latex/refuse-mirrors.sh \
+              "$image" 0000000000000000 "$packages" > "$RUNNER_TEMP/guard.log" 2>&1; then
+            sed 's/::/: :/' "$RUNNER_TEMP/guard.log"
+            echo "::error::refuse-mirrors.sh passed a host hash that differs from the seed's though the packages match: a key that varies by machine would pass the hit jobs unnoticed"
+            exit 1
+          fi
+          grep -q 'the key depends on something other than the installed packages' "$RUNNER_TEMP/guard.log" \
+            || { sed 's/::/: :/' "$RUNNER_TEMP/guard.log"; echo "::error::refuse-mirrors.sh failed, but not on the guard (its output is above)"; exit 1; }
+          echo "✅ the guard: another host hash with the same packages fails"
+
+      - name: Install a package of this job's own, so its host hash differs from the seed's
+        run: |
+          set -euo pipefail
+          pkg="$RUNNER_TEMP/harness-host-marker"
+          mkdir -p "$pkg/DEBIAN"
+          printf '%s\n' 'Package: harness-host-marker' 'Version: 1' 'Architecture: all' \
+            'Maintainer: QuantEcon Actions harness <noreply@quantecon.org>' \
+            'Description: changes the installed package set, and so the host hash (#368)' > "$pkg/DEBIAN/control"
+          dpkg-deb --build --root-owner-group "$pkg" "$pkg.deb" > /dev/null
+          sudo dpkg -i "$pkg.deb" > /dev/null
+          dpkg-query -W harness-host-marker
+
+      # Only for the notice's list of what differs, so a miss here is not a
+      # failure: the comparison itself uses the seed's outputs.
+      - name: Download the seed's installed packages
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: latex-seed-packages
+          path: ${{ runner.temp }}/seed
+
+      - name: Compare with the seed's image and packages
+        id: offline
+        env:
+          SEED_IMAGE: ${{ needs.latex-seed.outputs.image }}
+          SEED_HOST_HASH: ${{ needs.latex-seed.outputs.host-hash }}
+          SEED_PACKAGES: ${{ needs.latex-seed.outputs.packages }}
+        run: bash .github/fixtures/setup-latex/refuse-mirrors.sh "$SEED_IMAGE" "$SEED_HOST_HASH" "$SEED_PACKAGES" "$RUNNER_TEMP/seed/seed-packages.txt"
+
+      - name: setup-latex, warm, on a host unlike the seed's
+        id: latex
+        uses: ./setup-latex
+        with:
+          packages: texlive-latex-base
+          cache-version: ${{ env.LATEX_CV }}
+
+      - name: Assert the difference was seen, a fallback restore, and a working pdflatex
+        env:
+          SAME: ${{ steps.offline.outputs.same }}
+          WHY: ${{ steps.offline.outputs.why }}
+          CACHE_HIT: ${{ steps.latex.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          [ "$SAME" = false ] || { echo "::error::refuse-mirrors.sh took this runner for the seed's, though a package the seed lacks is installed: the hit jobs would expect an exact hit that cannot happen (#368)"; exit 1; }
+          # On another image, as in a rollout, the host comparison is not reached.
+          if [ "$WHY" = image ]; then
+            echo "::notice::this job ran on another image than the seed, so it checked the image comparison, not the host one"
+          else
+            [ "$WHY" = host ] || { echo "::error::refuse-mirrors.sh said same=false for [$WHY], not for the host's packages"; exit 1; }
+          fi
+          [ "$CACHE_HIT" = false ] || { echo "::error::cache-hit: expected [false], a fallback restore of the seed's cache, got [$CACHE_HIT]"; exit 1; }
+          bash .github/fixtures/setup-latex/check-tex.sh texlive-latex-base
+          echo "✅ the other packages were seen, and a fallback restore of the seed's archives installed working TeX"
 
   latex-fallback:
     name: 'setup-latex: a changed list restores through the fallback, downloads the rest, and prunes'
@@ -3176,20 +3463,38 @@ jobs:
       LATEX_CV: harness.${{ github.run_id }}.${{ github.run_attempt }}.env
     outputs:
       image: ${{ steps.image.outputs.image }}
+      host-hash: ${{ steps.image.outputs.host-hash }}
+      packages: ${{ steps.image.outputs.packages }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - name: Record the runner image, check it has no TeX, and write the list
+      # setup-environment installs nothing through apt before its LaTeX
+      # step, so the host hash here is the one its key ends in. Before the
+      # action: host-hash.sh empties its archive directory.
+      - name: Record the runner image, host hash and installed packages, check it has no TeX, and write the list
         id: image
         run: |
+          set -euo pipefail
           echo "image=${ImageOS:-unknown}/${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+          hash=$(bash .github/fixtures/setup-latex/host-hash.sh)
+          packages=$(bash .github/fixtures/setup-latex/host-packages.sh "$RUNNER_TEMP/seed-packages.txt")
+          { echo "host-hash=$hash"; echo "packages=$packages"; } >> "$GITHUB_OUTPUT"
           if command -v pdflatex; then
             echo "::error::pdflatex is on the runner image already, so this job cannot tell whether the action installed it"
             exit 1
           fi
           printf 'texlive-latex-base   # one package, with TeX triggers\n' > harness-latex.txt
+
+      # For the hit jobs' notice, which prints how their packages differ.
+      - name: Upload the seed's installed packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: env-latex-seed-packages
+          path: ${{ runner.temp }}/seed-packages.txt
+          retention-days: 1
+          if-no-files-found: error
 
       - name: setup-environment with install-latex, cold
         id: setup
@@ -3221,13 +3526,24 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: On the seed's image, put a refusing stand-in in front of every mirror
+      # Only for the notice's list of what differs, so a miss here is not a
+      # failure: the comparison itself uses the seed's outputs.
+      - name: Download the seed's installed packages
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: env-latex-seed-packages
+          path: ${{ runner.temp }}/seed
+
+      - name: On the seed's image and packages, put a refusing stand-in in front of every mirror
         id: offline
         env:
           SEED_IMAGE: ${{ needs.env-latex-seed.outputs.image }}
+          SEED_HOST_HASH: ${{ needs.env-latex-seed.outputs.host-hash }}
+          SEED_PACKAGES: ${{ needs.env-latex-seed.outputs.packages }}
         run: |
           printf 'texlive-latex-base   # one package, with TeX triggers\n' > harness-latex.txt
-          bash .github/fixtures/setup-latex/refuse-mirrors.sh "$SEED_IMAGE"
+          bash .github/fixtures/setup-latex/refuse-mirrors.sh "$SEED_IMAGE" "$SEED_HOST_HASH" "$SEED_PACKAGES" "$RUNNER_TEMP/seed/seed-packages.txt"
 
       - name: setup-environment with install-latex, warm
         id: setup
@@ -3245,7 +3561,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$SAME" = true ]; then
-            [ "$LATEX_CACHE_HIT" = true ] || { echo "::error::latex-cache-hit: expected [true] on the seed's image with the seed's list, got [$LATEX_CACHE_HIT]"; exit 1; }
+            [ "$LATEX_CACHE_HIT" = true ] || { echo "::error::latex-cache-hit: expected [true] with the seed's image, installed packages and list, got [$LATEX_CACHE_HIT]"; exit 1; }
             log="$RUNNER_TEMP/apt-proxy.log"
             if [ -s "$log" ]; then
               cat "$log"
@@ -3259,7 +3575,7 @@ jobs:
           if [ "$SAME" = true ]; then
             echo "✅ install-latex on an exact hit: installed from the cache with no request to any mirror"
           else
-            echo "✅ install-latex on another runner image: a fallback restore installed working TeX"
+            echo "✅ install-latex on a runner unlike the seed's: a fallback restore installed working TeX"
           fi
 
   # ==========================================================================
@@ -3812,8 +4128,36 @@ jobs:
       # #243, as in build-fail-guard. This checks the build-cache artifact, which
       # build-jupyter-cache uploads itself. The execution-reports-html artifact
       # here comes from build-lectures@v0, so build-fail-guard checks that one
-      # against ./build-lectures instead.
+      # against ./build-lectures instead. A download that misses is tried
+      # again after 15 s and 60 s, as in build-fail-guard (#359).
       - name: Download the build-cache artifact
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: build-cache-${{ github.run_id }}
+          path: ${{ runner.temp }}/build-cache
+
+      - name: Wait 15 s, if the download missed
+        if: steps.download.outcome == 'failure'
+        run: sleep 15
+
+      - name: Download the build-cache artifact, second attempt
+        id: download-2
+        if: steps.download.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: build-cache-${{ github.run_id }}
+          path: ${{ runner.temp }}/build-cache
+
+      - name: Wait 60 s, if it missed again
+        if: steps.download-2.outcome == 'failure'
+        run: sleep 60
+
+      - name: Download the build-cache artifact, third attempt
+        id: download-3
+        if: steps.download-2.outcome == 'failure'
         uses: actions/download-artifact@v8
         with:
           name: build-cache-${{ github.run_id }}
@@ -4997,8 +5341,9 @@ jobs:
   # A real Pages deploy needs the github-pages environment and Pages
   # permissions, and a release needs a tag: none of that belongs in a pull
   # request's run, so the deploy and the release upload are the staged
-  # canary's to prove. What these two jobs can check here is what the action
-  # packs, and how it reads its inputs.
+  # canary's to prove. What these jobs can check here is what the action
+  # packs, how it reads its inputs, and, with stand-ins for configure-pages
+  # and deploy-pages, how it tries the deploy again (#359).
 
   publish-release-packaging:
     # Decision 5 on #143: release-asset packaging is tested in this harness.
@@ -5236,8 +5581,37 @@ jobs:
           mode: 'release'
           build-dir: 'harness-site'
 
+      # The artifact service's listing can lag the upload by seconds, as
+      # deploy-pages' does (#359), so a download that misses is tried again
+      # after 15 s and 60 s. The assert below reads whichever attempt found it.
       - name: Download what mode upload uploaded
         id: download
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: github-pages
+          path: ${{ runner.temp }}/pages
+
+      - name: Wait 15 s, if the download missed
+        if: steps.download.outcome == 'failure'
+        run: sleep 15
+
+      - name: Download what mode upload uploaded, second attempt
+        id: download-2
+        if: steps.download.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: github-pages
+          path: ${{ runner.temp }}/pages
+
+      - name: Wait 60 s, if it missed again
+        if: steps.download-2.outcome == 'failure'
+        run: sleep 60
+
+      - name: Download what mode upload uploaded, third attempt
+        id: download-3
+        if: steps.download-2.outcome == 'failure'
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:
@@ -5247,7 +5621,7 @@ jobs:
       - name: Assert each step did what its mode says, and refused ones did nothing
         env:
           REF_TYPE: ${{ github.ref_type }}
-          DOWNLOAD: ${{ steps.download.outcome }}
+          DOWNLOADED: ${{ steps.download.outcome == 'success' || steps.download-2.outcome == 'success' || steps.download-3.outcome == 'success' }}
           RESULTS: |
             refused|bad-mode|${{ steps.bad-mode.outcome }}|${{ steps.bad-mode.outputs.mode }}|${{ steps.bad-mode.outputs.page-url }}
             refused|deploy-dir|${{ steps.deploy-dir.outcome }}|${{ steps.deploy-dir.outputs.mode }}|${{ steps.deploy-dir.outputs.page-url }}
@@ -5281,13 +5655,614 @@ jobs:
           done <<< "$RESULTS"
           [ "$n" -eq 10 ] || { echo "::error::expected 10 cases, read $n"; exit 1; }
 
-          [ "$DOWNLOAD" = success ] \
-            || { echo "::error::no github-pages artifact to download, so mode upload uploaded nothing"; exit 1; }
+          [ "$DOWNLOADED" = true ] \
+            || { echo "::error::no github-pages artifact to download in three attempts, so mode upload uploaded nothing"; exit 1; }
           tar -tf "$RUNNER_TEMP/pages/artifact.tar" | grep -qx './index.html' \
             || { echo "::error::the github-pages artifact holds no ./index.html"; tar -tf "$RUNNER_TEMP/pages/artifact.tar" || true; exit 1; }
 
           [ "$bad" -eq 0 ]
           echo "✅ mode upload uploaded the site with contents: read alone, mode release skipped off a tag, and every refused combination failed before anything ran"
+
+  publish-deploy-retry:
+    # #359: deploy-pages looks the artifact up once, in a listing that can lag
+    # the upload (actions/deploy-pages#451), so the action tries a deploy that
+    # failed before creating a deployment twice more, after 15 s and 60 s, and
+    # names mode all's artifact for the run attempt. This repository has no
+    # Pages site, so configure-pages fails before the real action gets to its
+    # deploy. This job runs a copy of the action instead, with
+    # .github/fixtures/pages-stand-in in place of configure-pages and
+    # deploy-pages. The deploy-pages stand-in follows a plan, one word for each
+    # call: miss fails before creating a deployment, leaving page_url unset;
+    # created-fail sets page_url and then fails; ok succeeds. Each case is a
+    # promise:
+    #   - first: [ok] deploys once, and reports its URL;
+    #   - third: [miss miss ok] waits at least 15 s and then 60 s, and reports
+    #     the third attempt's URL;
+    #   - never: [miss miss miss] fails the step after three attempts, with no
+    #     page-url;
+    #   - created: [created-fail] is not tried again, so nothing deploys twice,
+    #     and fails with no page-url;
+    #   - created2: [miss created-fail] is not tried a third time, which shows
+    #     the third attempt reads the second's page_url, and fails with no
+    #     page-url;
+    #   - all: mode all, after a real upload, deploys github-pages-<attempt> on
+    #     the second attempt, and the job then downloads that name, so the
+    #     upload must have used it too. The deploy cases ask for github-pages.
+    # The copy goes under a directory whose name starts with a dot, so the
+    # gate does not take it for an action. The real deploy is the canary's.
+    # Expect ::warning:: and ::error:: annotations from the action's "Check
+    # the deploy" step in this job's log: they are the action working
+    # correctly, and the assert step below decides the job.
+    name: 'publish-gh-pages: a deploy that fails before creating a deployment is tried again after 15 s and 60 s, and one that created one is not'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: gate
+    if: needs.gate.outputs.relevant == 'true'
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Copy the action with stand-ins for configure-pages and deploy-pages, and write the plans
+        run: |
+          set -euo pipefail
+          # The copy finds scripts/ beside it, as the action does.
+          mkdir .harness
+          cp -r publish-gh-pages scripts .harness/
+          sed -i -E \
+            -e 's#uses: actions/configure-pages@[^[:space:]]+#uses: ./.github/fixtures/pages-stand-in/configure-pages#' \
+            -e 's#uses: actions/deploy-pages@[^[:space:]]+#uses: ./.github/fixtures/pages-stand-in/deploy-pages#' \
+            .harness/publish-gh-pages/action.yml
+          if grep -nE 'actions/(configure|deploy)-pages@' .harness/publish-gh-pages/action.yml; then
+            echo "::error::the copy still runs the real configure-pages or deploy-pages, above: the rewrite missed a line"
+            exit 1
+          fi
+          grep -q 'uses: ./.github/fixtures/pages-stand-in/deploy-pages' .harness/publish-gh-pages/action.yml \
+            || { echo "::error::the copy runs no deploy-pages stand-in: the rewrite matched nothing"; exit 1; }
+          mkdir harness-site
+          echo '<h1>harness</h1>' > harness-site/index.html
+          for plan in 'first:ok' 'third:miss miss ok' 'never:miss miss miss' 'created:created-fail' 'created2:miss created-fail' 'all:miss ok'; do
+            mkdir -p "$RUNNER_TEMP/pages-stand-in/${plan%%:*}"
+            echo "${plan#*:}" > "$RUNNER_TEMP/pages-stand-in/${plan%%:*}/plan"
+          done
+
+      - name: 'Point the stand-in at the first plan'
+        run: echo "PAGES_STAND_IN=$RUNNER_TEMP/pages-stand-in/first" >> "$GITHUB_ENV"
+      - name: 'first: [ok]'
+        id: first
+        continue-on-error: true
+        uses: ./.harness/publish-gh-pages
+        with:
+          mode: 'deploy'
+
+      - name: 'Point the stand-in at the third plan'
+        run: echo "PAGES_STAND_IN=$RUNNER_TEMP/pages-stand-in/third" >> "$GITHUB_ENV"
+      - name: 'third: [miss miss ok]'
+        id: third
+        continue-on-error: true
+        uses: ./.harness/publish-gh-pages
+        with:
+          mode: 'deploy'
+
+      - name: 'Point the stand-in at the never plan'
+        run: echo "PAGES_STAND_IN=$RUNNER_TEMP/pages-stand-in/never" >> "$GITHUB_ENV"
+      - name: 'never: [miss miss miss]'
+        id: never
+        continue-on-error: true
+        uses: ./.harness/publish-gh-pages
+        with:
+          mode: 'deploy'
+
+      - name: 'Point the stand-in at the created plan'
+        run: echo "PAGES_STAND_IN=$RUNNER_TEMP/pages-stand-in/created" >> "$GITHUB_ENV"
+      - name: 'created: [created-fail]'
+        id: created
+        continue-on-error: true
+        uses: ./.harness/publish-gh-pages
+        with:
+          mode: 'deploy'
+
+      - name: 'Point the stand-in at the created2 plan'
+        run: echo "PAGES_STAND_IN=$RUNNER_TEMP/pages-stand-in/created2" >> "$GITHUB_ENV"
+      - name: 'created2: [miss created-fail]'
+        id: created2
+        continue-on-error: true
+        uses: ./.harness/publish-gh-pages
+        with:
+          mode: 'deploy'
+
+      - name: 'Point the stand-in at the all plan'
+        run: echo "PAGES_STAND_IN=$RUNNER_TEMP/pages-stand-in/all" >> "$GITHUB_ENV"
+      - name: 'all: [miss ok], after a real upload'
+        id: all
+        continue-on-error: true
+        uses: ./.harness/publish-gh-pages
+        with:
+          mode: 'all'
+          build-dir: 'harness-site'
+
+      # The stand-in shows the name the deploy asked for. This shows the
+      # upload used it too. With the same retry as publish-modes' download.
+      - name: Download what the all case uploaded
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: github-pages-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/all-upload
+
+      - name: Wait 15 s, if the download missed
+        if: steps.download.outcome == 'failure'
+        run: sleep 15
+
+      - name: Download what the all case uploaded, second attempt
+        id: download-2
+        if: steps.download.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: github-pages-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/all-upload
+
+      - name: Wait 60 s, if it missed again
+        if: steps.download-2.outcome == 'failure'
+        run: sleep 60
+
+      - name: Download what the all case uploaded, third attempt
+        id: download-3
+        if: steps.download-2.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: github-pages-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/all-upload
+
+      - name: Assert each case deployed as often, as late and under the name its promise says
+        env:
+          DOWNLOADED: ${{ steps.download.outcome == 'success' || steps.download-2.outcome == 'success' || steps.download-3.outcome == 'success' }}
+          RESULTS: |
+            first|${{ steps.first.outcome }}|${{ steps.first.outputs.mode }}|${{ steps.first.outputs.page-url }}
+            third|${{ steps.third.outcome }}|${{ steps.third.outputs.mode }}|${{ steps.third.outputs.page-url }}
+            never|${{ steps.never.outcome }}|${{ steps.never.outputs.mode }}|${{ steps.never.outputs.page-url }}
+            created|${{ steps.created.outcome }}|${{ steps.created.outputs.mode }}|${{ steps.created.outputs.page-url }}
+            created2|${{ steps.created2.outcome }}|${{ steps.created2.outputs.mode }}|${{ steps.created2.outputs.page-url }}
+            all|${{ steps.all.outcome }}|${{ steps.all.outputs.mode }}|${{ steps.all.outputs.page-url }}
+        run: |
+          set -euo pipefail
+          bad=0 n=0
+          url() { echo "https://stand-in.example/attempt-$1/"; }
+          while IFS='|' read -r id outcome mode page_url; do
+            [ -n "$id" ] || continue
+            n=$((n + 1))
+            calls="$RUNNER_TEMP/pages-stand-in/$id/calls"
+            [ -f "$calls" ] || : > "$calls"
+            count=$(wc -l < "$calls" | tr -d ' ')
+            names=$(cut -d' ' -f2 "$calls" | sort -u | paste -sd' ' -)
+            case "$id" in
+              first)   want="success|deploy|$(url 1)|1|github-pages" ;;
+              third)   want="success|deploy|$(url 3)|3|github-pages" ;;
+              never)   want="failure|deploy||3|github-pages" ;;
+              created) want="failure|deploy||1|github-pages" ;;
+              created2) want="failure|deploy||2|github-pages" ;;
+              all)     want="success|all|$(url 2)|2|github-pages-$GITHUB_RUN_ATTEMPT" ;;
+            esac
+            got="$outcome|$mode|$page_url|$count|$names"
+            if [ "$got" != "$want" ]; then
+              echo "::error::$id: expected outcome|mode|page-url|calls|names [$want], got [$got]"
+              bad=1
+              continue
+            fi
+            # The waits: 15 s before the second call, and 60 s more before the third.
+            mapfile -t times < <(cut -d' ' -f1 "$calls")
+            for k in 1 2; do
+              [ "$k" -lt "$count" ] || break
+              gap=$(( times[k] - times[k - 1] ))
+              least=$(( k == 1 ? 15000 : 60000 ))
+              if [ "$gap" -lt "$least" ]; then
+                echo "::error::$id: call $((k + 1)) came ${gap} ms after call $k, less than the ${least} ms the action waits"
+                bad=1
+              fi
+            done
+            echo "✓ $id: $got"
+          done <<< "$RESULTS"
+          [ "$n" -eq 6 ] || { echo "::error::expected 6 cases, read $n"; exit 1; }
+
+          if [ "$DOWNLOADED" != true ]; then
+            echo "::error::no github-pages-$GITHUB_RUN_ATTEMPT artifact to download in three attempts, so mode all uploaded under another name than it deployed"
+            bad=1
+          elif ! tar -tf "$RUNNER_TEMP/all-upload/artifact.tar" | grep -qx './index.html'; then
+            echo "::error::the github-pages-$GITHUB_RUN_ATTEMPT artifact holds no ./index.html"
+            bad=1
+          else
+            echo "✓ all: the upload is github-pages-$GITHUB_RUN_ATTEMPT, the name the deploy asked for"
+          fi
+          [ "$bad" -eq 0 ]
+          echo "✅ a deploy that failed before creating a deployment was tried again after 15 s and 60 s, one that created a deployment was not, and mode all deployed its own attempt's artifact"
+
+  publish-release-repository:
+    # #354: with release-repository and release-tag, mode release creates the
+    # tag in that repository, at the head of its default branch, and a
+    # release of it holding the three assets, named for that repository, on
+    # a run no tag triggered, with the caller's github-token. A second
+    # publish under the same tag fails at the tag and adds nothing. A release
+    # that cannot be made once its tag is: when gh has removed its draft, the
+    # step deletes the tag, and a re-run under the same tag succeeds; when a
+    # draft is left, or the releases cannot be listed, or the deletion fails,
+    # the tag stays. Every combination the action refuses
+    # fails at its first step, before gh is called, so its mode output is
+    # empty. The other repository is a
+    # stand-in, .github/fixtures/release-create-stub/gh, put first on PATH:
+    # a pull request's run can write no other repository, so the real API is
+    # the staged canary's to prove.
+    name: 'publish-gh-pages: release-repository creates the tag and its release there, and refuses a tag already there'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: gate
+    if: needs.gate.outputs.relevant == 'true'
+    permissions:
+      contents: read
+    env:
+      GH_STUB_REPOSITORY: QuantEcon/harness-series
+      GH_STUB_BRANCH: main
+      GH_STUB_HEAD: 0123456789abcdef0123456789abcdef01234567
+      GH_STUB_TOKEN: harness-token
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Create a site, and put the stand-in gh first on PATH
+        run: |
+          mkdir -p harness-site
+          echo '<h1>harness</h1>' > harness-site/index.html
+          {
+            echo "GH_STUB_STATE=$RUNNER_TEMP/stub-state"
+            echo "GH_STUB_LOG=$RUNNER_TEMP/stub.log"
+          } >> "$GITHUB_ENV"
+          echo "$GITHUB_WORKSPACE/.github/fixtures/release-create-stub" >> "$GITHUB_PATH"
+
+      - name: 'refused: release-repository with mode upload'
+        id: other-mode
+        continue-on-error: true
+        uses: ./publish-gh-pages
+        with:
+          mode: 'upload'
+          build-dir: 'harness-site'
+          release-repository: 'QuantEcon/harness-series'
+          release-tag: 'publish-harness'
+          github-token: 'harness-token'
+
+      - name: 'refused: release-repository with mode all'
+        id: all-mode
+        continue-on-error: true
+        uses: ./publish-gh-pages
+        with:
+          build-dir: 'harness-site'
+          release-repository: 'QuantEcon/harness-series'
+          release-tag: 'publish-harness'
+          github-token: 'harness-token'
+
+      - name: 'refused: release-repository with mode deploy'
+        id: deploy-mode
+        continue-on-error: true
+        uses: ./publish-gh-pages
+        with:
+          mode: 'deploy'
+          release-repository: 'QuantEcon/harness-series'
+          release-tag: 'publish-harness'
+          github-token: 'harness-token'
+
+      - name: 'refused: release-repository without release-tag'
+        id: no-tag
+        continue-on-error: true
+        uses: ./publish-gh-pages
+        with:
+          mode: 'release'
+          build-dir: 'harness-site'
+          release-repository: 'QuantEcon/harness-series'
+          github-token: 'harness-token'
+
+      - name: 'refused: release-tag without release-repository'
+        id: no-repository
+        continue-on-error: true
+        uses: ./publish-gh-pages
+        with:
+          mode: 'release'
+          build-dir: 'harness-site'
+          release-tag: 'publish-harness'
+          github-token: 'harness-token'
+
+      - name: 'refused: a release-repository that is not owner/name'
+        id: bad-repository
+        continue-on-error: true
+        uses: ./publish-gh-pages
+        with:
+          mode: 'release'
+          build-dir: 'harness-site'
+          release-repository: 'harness-series'
+          release-tag: 'publish-harness'
+          github-token: 'harness-token'
+
+      - name: 'refused: a release-repository named ..'
+        id: dots-repository
+        continue-on-error: true
+        uses: ./publish-gh-pages
+        with:
+          mode: 'release'
+          build-dir: 'harness-site'
+          release-repository: 'QuantEcon/..'
+          release-tag: 'publish-harness'
+          github-token: 'harness-token'
+
+      - name: 'refused: an owner that starts with a dash'
+        id: dash-owner
+        continue-on-error: true
+        uses: ./publish-gh-pages
+        with:
+          mode: 'release'
+          build-dir: 'harness-site'
+          release-repository: '-x/harness-series'
+          release-tag: 'publish-harness'
+          github-token: 'harness-token'
+
+      - name: 'refused: a release-tag with a slash'
+        id: slash-tag
+        continue-on-error: true
+        uses: ./publish-gh-pages
+        with:
+          mode: 'release'
+          build-dir: 'harness-site'
+          release-repository: 'QuantEcon/harness-series'
+          release-tag: 'publish/harness'
+          github-token: 'harness-token'
+
+      - name: 'refused: a release-tag that starts with a dash'
+        id: dash-tag
+        continue-on-error: true
+        uses: ./publish-gh-pages
+        with:
+          mode: 'release'
+          build-dir: 'harness-site'
+          release-repository: 'QuantEcon/harness-series'
+          release-tag: '-publish-harness'
+          github-token: 'harness-token'
+
+      - name: "refused: a release-tag with '..'"
+        id: dots-tag
+        continue-on-error: true
+        uses: ./publish-gh-pages
+        with:
+          mode: 'release'
+          build-dir: 'harness-site'
+          release-repository: 'QuantEcon/harness-series'
+          release-tag: 'publish..harness'
+          github-token: 'harness-token'
+
+      - name: 'refused: a release-tag ending in .lock'
+        id: lock-tag
+        continue-on-error: true
+        uses: ./publish-gh-pages
+        with:
+          mode: 'release'
+          build-dir: 'harness-site'
+          release-repository: 'QuantEcon/harness-series'
+          release-tag: 'publish-harness.lock'
+          github-token: 'harness-token'
+
+      - name: 'refused: release-repository with no github-token'
+        id: no-token
+        continue-on-error: true
+        uses: ./publish-gh-pages
+        with:
+          mode: 'release'
+          build-dir: 'harness-site'
+          release-repository: 'QuantEcon/harness-series'
+          release-tag: 'publish-harness'
+
+      - name: Count the stand-in's calls so far
+        id: before
+        run: |
+          calls=0
+          if [ -f "$GH_STUB_LOG" ]; then calls=$(wc -l < "$GH_STUB_LOG"); fi
+          echo "calls=$calls" >> "$GITHUB_OUTPUT"
+
+      - name: 'mode release into release-repository'
+        id: release
+        continue-on-error: true
+        uses: ./publish-gh-pages
+        with:
+          mode: 'release'
+          build-dir: 'harness-site'
+          release-repository: 'QuantEcon/harness-series'
+          release-tag: 'publish-harness'
+          github-token: 'harness-token'
+
+      - name: 'refused at the tag: the same release-tag again'
+        id: tag-there
+        continue-on-error: true
+        uses: ./publish-gh-pages
+        with:
+          mode: 'release'
+          build-dir: 'harness-site'
+          release-repository: 'QuantEcon/harness-series'
+          release-tag: 'publish-harness'
+          github-token: 'harness-token'
+
+      - name: 'the release fails once its tag is made, and gh removes its draft'
+        id: retry-fail
+        continue-on-error: true
+        env:
+          GH_STUB_FAIL_RELEASE: publish-retry
+        uses: ./publish-gh-pages
+        with:
+          mode: 'release'
+          build-dir: 'harness-site'
+          release-repository: 'QuantEcon/harness-series'
+          release-tag: 'publish-retry'
+          github-token: 'harness-token'
+
+      - name: 'a re-run under the same tag'
+        id: retry-ok
+        continue-on-error: true
+        uses: ./publish-gh-pages
+        with:
+          mode: 'release'
+          build-dir: 'harness-site'
+          release-repository: 'QuantEcon/harness-series'
+          release-tag: 'publish-retry'
+          github-token: 'harness-token'
+
+      - name: "the release fails, and so does gh's cleanup of its draft"
+        id: stuck
+        continue-on-error: true
+        env:
+          GH_STUB_FAIL_CLEANUP: publish-stuck
+        uses: ./publish-gh-pages
+        with:
+          mode: 'release'
+          build-dir: 'harness-site'
+          release-repository: 'QuantEcon/harness-series'
+          release-tag: 'publish-stuck'
+          github-token: 'harness-token'
+
+      - name: "the release fails, and so does the listing of releases"
+        id: list-fail
+        continue-on-error: true
+        env:
+          GH_STUB_FAIL_RELEASE: publish-listfail
+          GH_STUB_FAIL_LIST: 'yes'
+        uses: ./publish-gh-pages
+        with:
+          mode: 'release'
+          build-dir: 'harness-site'
+          release-repository: 'QuantEcon/harness-series'
+          release-tag: 'publish-listfail'
+          github-token: 'harness-token'
+
+      - name: "the release fails, and so does the tag's deletion"
+        id: delete-fail
+        continue-on-error: true
+        env:
+          GH_STUB_FAIL_RELEASE: publish-deletefail
+          GH_STUB_FAIL_DELETE: 'yes'
+        uses: ./publish-gh-pages
+        with:
+          mode: 'release'
+          build-dir: 'harness-site'
+          release-repository: 'QuantEcon/harness-series'
+          release-tag: 'publish-deletefail'
+          github-token: 'harness-token'
+
+      - name: Assert the tag and its release are there, once, and refused ones did nothing
+        env:
+          CALLS_BEFORE: ${{ steps.before.outputs.calls }}
+          RESULTS: |
+            refused|other-mode|${{ steps.other-mode.outcome }}|${{ steps.other-mode.outputs.mode }}
+            refused|all-mode|${{ steps.all-mode.outcome }}|${{ steps.all-mode.outputs.mode }}
+            refused|deploy-mode|${{ steps.deploy-mode.outcome }}|${{ steps.deploy-mode.outputs.mode }}
+            refused|dash-owner|${{ steps.dash-owner.outcome }}|${{ steps.dash-owner.outputs.mode }}
+            refused|dots-tag|${{ steps.dots-tag.outcome }}|${{ steps.dots-tag.outputs.mode }}
+            refused|lock-tag|${{ steps.lock-tag.outcome }}|${{ steps.lock-tag.outputs.mode }}
+            refused|no-tag|${{ steps.no-tag.outcome }}|${{ steps.no-tag.outputs.mode }}
+            refused|no-repository|${{ steps.no-repository.outcome }}|${{ steps.no-repository.outputs.mode }}
+            refused|bad-repository|${{ steps.bad-repository.outcome }}|${{ steps.bad-repository.outputs.mode }}
+            refused|dots-repository|${{ steps.dots-repository.outcome }}|${{ steps.dots-repository.outputs.mode }}
+            refused|slash-tag|${{ steps.slash-tag.outcome }}|${{ steps.slash-tag.outputs.mode }}
+            refused|dash-tag|${{ steps.dash-tag.outcome }}|${{ steps.dash-tag.outputs.mode }}
+            refused|no-token|${{ steps.no-token.outcome }}|${{ steps.no-token.outputs.mode }}
+            release|release|${{ steps.release.outcome }}|${{ steps.release.outputs.mode }}
+            tag-there|tag-there|${{ steps.tag-there.outcome }}|${{ steps.tag-there.outputs.mode }}
+            failed|retry-fail|${{ steps.retry-fail.outcome }}|${{ steps.retry-fail.outputs.mode }}
+            release|retry-ok|${{ steps.retry-ok.outcome }}|${{ steps.retry-ok.outputs.mode }}
+            failed|stuck|${{ steps.stuck.outcome }}|${{ steps.stuck.outputs.mode }}
+            failed|list-fail|${{ steps.list-fail.outcome }}|${{ steps.list-fail.outputs.mode }}
+            failed|delete-fail|${{ steps.delete-fail.outcome }}|${{ steps.delete-fail.outputs.mode }}
+        run: |
+          set -euo pipefail
+          bad=0 n=0
+          fail() { echo "::error::$*"; bad=1; }
+          while IFS='|' read -r want id outcome mode; do
+            [ -n "$want" ] || continue
+            n=$((n + 1))
+            case "$want" in
+              refused) expect="failure|" ;;
+              release) expect="success|release" ;;
+              tag-there|failed) expect="failure|release" ;;
+            esac
+            if [ "$outcome|$mode" != "$expect" ]; then
+              fail "$id: expected outcome and mode [$expect], got [$outcome|$mode]"
+            else
+              echo "✓ $id: outcome=$outcome mode=${mode:-(refused before anything ran)}"
+            fi
+          done <<< "$RESULTS"
+          [ "$n" -eq 20 ] || fail "expected 20 cases, read $n"
+
+          touch "$GH_STUB_LOG"
+          [ ! -e "$GH_STUB_LOG.misuse" ] || fail "the action called the stand-in gh in a way it should not, or with a token other than github-token"
+          [ "$CALLS_BEFORE" -eq 0 ] || fail "the refused combinations called gh $CALLS_BEFORE time(s) before failing"
+
+          # The tag, at the head of the default branch.
+          tag=$(cat "$GH_STUB_STATE/tags/publish-harness" 2>/dev/null || true)
+          [ "$tag" = "$GH_STUB_HEAD" ] || fail "the tag publish-harness is at [$tag], not at the default branch's head, $GH_STUB_HEAD"
+
+          # Its release: the three assets, named for the other repository,
+          # the manifest naming this run's commit and repository.
+          rel="$GH_STUB_STATE/releases/publish-harness"
+          got=$(cd "$rel" 2>/dev/null && printf '%s\n' * | LC_ALL=C sort | paste -sd' ' - || true)
+          want="harness-series-html-checksum.txt harness-series-html-manifest.json harness-series-html-publish-harness.tar.gz"
+          [ "$got" = "$want" ] || fail "the release holds [$got], not [$want]"
+          if [ "$got" = "$want" ]; then
+            ( cd "$rel" && sha256sum --check --strict harness-series-html-checksum.txt ) \
+              || fail "the release's checksum does not verify"
+            tar -tzf "$rel/harness-series-html-publish-harness.tar.gz" | grep -qx './index.html' \
+              || fail "the release's archive holds no ./index.html"
+            jq -e --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
+                  .name == "harness-series-html" and .tag == "publish-harness"
+                  and .commit == $sha and .repository == $repo
+                ' "$rel/harness-series-html-manifest.json" > /dev/null \
+              || { fail "the manifest does not give the assets' name, the tag, and this run's commit and repository"; cat "$rel/harness-series-html-manifest.json"; }
+          fi
+          [ "$(cat "$rel.title" 2>/dev/null || true)" = publish-harness ] || fail "the release's title is not its tag"
+          grep -qF "$GITHUB_REPOSITORY at $GITHUB_SHA" "$rel.notes" 2>/dev/null \
+            || fail "the release's notes do not name the commit the site was built from"
+
+          # A release that failed once its tag was made: with gh's draft gone,
+          # the tag was deleted and the re-run made both again; with a draft
+          # left, the tag stays.
+          tag=$(cat "$GH_STUB_STATE/tags/publish-retry" 2>/dev/null || true)
+          [ "$tag" = "$GH_STUB_HEAD" ] || fail "after the re-run, the tag publish-retry is at [$tag], not $GH_STUB_HEAD"
+          got=$(cd "$GH_STUB_STATE/releases/publish-retry" 2>/dev/null && printf '%s\n' * | LC_ALL=C sort | paste -sd' ' - || true)
+          want="harness-series-html-checksum.txt harness-series-html-manifest.json harness-series-html-publish-retry.tar.gz"
+          [ "$got" = "$want" ] || fail "after the re-run, the release of publish-retry holds [$got], not [$want]"
+          [ -e "$GH_STUB_STATE/tags/publish-stuck" ] || fail "the tag publish-stuck was deleted, though a draft of its release was left"
+          [ -e "$GH_STUB_STATE/releases/publish-stuck/.draft" ] || fail "the stand-in left no draft for publish-stuck"
+          for t in publish-listfail publish-deletefail; do
+            [ -e "$GH_STUB_STATE/tags/$t" ] || fail "the tag $t was deleted, or never made, though the step could not tell or could not delete it"
+            [ ! -e "$GH_STUB_STATE/releases/$t" ] || fail "a release of $t is there, though the stand-in's release create failed"
+          done
+
+          # The calls: a tag request each for release, tag-there, retry-fail,
+          # retry-ok, stuck, list-fail and delete-fail; a release create for
+          # all but tag-there; a listing for each failed release; a deletion
+          # tried for retry-fail and delete-fail, and none for list-fail.
+          count() { grep -c -- "$1" "$GH_STUB_LOG" || true; }
+          posts=$(count '^api -X POST ')
+          creates=$(count '^release create ')
+          lists=$(count '^api --paginate ')
+          deletes=$(count '^api -X DELETE ')
+          [ "$posts" -eq 7 ] || fail "the tag was requested $posts time(s), not 7"
+          [ "$creates" -eq 6 ] || fail "gh release create ran $creates time(s), not 6"
+          [ "$lists" -eq 4 ] || fail "the releases were listed $lists time(s), not 4"
+          [ "$deletes" -eq 2 ] || fail "a tag's deletion was tried $deletes time(s), not twice"
+
+          if [ "$bad" -ne 0 ]; then
+            echo "The stand-in's calls:"
+            cat "$GH_STUB_LOG"
+            exit 1
+          fi
+          echo "✅ release-repository made the tag at the default branch's head and one release with the three assets, a second publish stopped at the tag, a failed release's tag was deleted when no draft was left and kept when one was, or when the list or the deletion failed, a re-run under the same tag succeeded, and every refused combination failed before gh ran"
 
   # ==========================================================================
   # restore-gh-pages — a release's site, restored for publish-gh-pages (#27)
@@ -5417,8 +6392,10 @@ jobs:
     # release, no archive, two archives with asset-name empty, an asset-name
     # the release does not hold, no checksum, a checksum that names another
     # file, an archive changed after its checksum was made, an archive that
-    # holds a symlink, and one that holds a path through '..'. None may leave
-    # a site behind, and the '..' case may write nothing outside it. The good
+    # holds symlinks, and one that holds a path through '..'. None may leave
+    # a site behind, and the '..' case may write nothing outside it. One of
+    # the symlinks is named ::warning::harness-362, and the action's list of
+    # them must print it so that it starts no workflow command (#362). The good
     # release, last, must restore: it shows the cases fail on their one
     # difference, not on the job's setup.
     name: 'restore-gh-pages: a bad input, release, checksum or archive fails before any site is restored'
@@ -5464,6 +6441,9 @@ jobs:
           mkdir -p "$linked"
           cp "$site/index.html" "$linked/"
           ln -s /etc/hostname "$linked/hostname"
+          # #362: a name the runner would take for a workflow command, were it
+          # printed as it is, or after spaces alone.
+          ln -s index.html "$linked/::warning::harness-362"
           pack publish-symlink harness-html "$linked"
           # tar will not pack a path through '..', so Python does, and the
           # checksum matches, so that only the extract can refuse it.
@@ -5642,8 +6622,343 @@ jobs:
           escaped=$(find "$RUNNER_TEMP" -name escaped.html)
           [ -z "$escaped" ] || fail "the '..' case wrote $escaped"
 
+          # #362: the symlink case's list of names, as the action printed it.
+          # Each name is escaped, which leaves these two as they are, and
+          # follows '  - ', so that no line starts a workflow command: the
+          # runner trims leading whitespace before it looks for '::'.
+          find "$RUNNER_TEMP" -mindepth 2 -maxdepth 2 -path "$RUNNER_TEMP/restore-gh-pages.*/listed" > "$RUNNER_TEMP/lists"
+          if [ "$(wc -l < "$RUNNER_TEMP/lists")" -ne 1 ]; then
+            fail "expected one list of names, the symlink case's, found $(wc -l < "$RUNNER_TEMP/lists")"
+          else
+            listed=$(cat "$RUNNER_TEMP/lists")
+            if [ "$(wc -l < "$listed")" -ne 2 ] || ! grep -qxF '  - hostname' "$listed" \
+                || ! grep -qxF '  - ::warning::harness-362' "$listed"; then
+              fail "symlink: listed [$(paste -sd'|' "$listed")], expected [  - hostname|  - ::warning::harness-362], in either order"
+            else
+              echo "✓ symlink: each name listed after '  - '"
+            fi
+          fi
+
           [ "$bad" -eq 0 ]
           echo "✅ every bad input, release, checksum and archive was refused with nothing restored, and the good release restored"
+
+  # ==========================================================================
+  # deploy-release — a release deploys through a dispatch, and is checked (#366)
+  # ==========================================================================
+  #
+  # A called workflow runs on its caller's runners, and a real dispatch would
+  # start a real run, so the harness cannot run deploy-release itself. This
+  # job reads its scripts out of .github/workflows/deploy-release.yml, by job
+  # and step id, as preview-cloudflare-url reads preview-cloudflare's, and
+  # runs each against a stand-in: .github/fixtures/actions-api-stub/gh for the
+  # Actions API, and a local web server for the deployed site. The real
+  # dispatch, the real deploy and the release event are the canary's.
+
+  deploy-release-steps:
+    name: 'deploy-release: the dispatch, its wait, the marker check and the notebooks mirror do what each case says'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: gate
+    if: needs.gate.outputs.relevant == 'true'
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # PyYAML, at the pin in scripts/requirements.txt, as the gate installs it.
+      # Whether the template grants what these jobs ask for is the gate's
+      # check, since a templates-only pull request skips this job.
+      - name: Read the scripts
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check --quiet -r scripts/requirements.txt
+          mkdir "$RUNNER_TEMP/dr"
+          "$RUNNER_TEMP/venv/bin/python" - .github/workflows/deploy-release.yml "$RUNNER_TEMP/dr" <<'PY'
+          import os, sys, yaml
+          wf_path, out = sys.argv[1:3]
+          with open(wf_path) as f:
+              jobs = yaml.safe_load(f)['jobs']
+          wanted = {'dispatch': ['tag', 'caller', 'dispatch', 'wait'], 'upload': ['marker'], 'verify': ['check'], 'notebooks': ['check', 'mirror', 'push']}
+          for job, ids in wanted.items():
+              steps = {s['id']: s for s in jobs[job]['steps'] if 'id' in s}
+              for i in ids:
+                  with open(os.path.join(out, f'{job}.{i}.sh'), 'w') as f:
+                      f.write(steps[i]['run'])
+          PY
+          ls "$RUNNER_TEMP/dr"
+
+      - name: The dispatch job, against a stand-in for the Actions API
+        run: |
+          set -euo pipefail
+          bad=0
+          fail() { echo "::error::$*"; bad=1; }
+          dr="$RUNNER_TEMP/dr" stub="$GITHUB_WORKSPACE/.github/fixtures/actions-api-stub"
+          repo=QuantEcon/harness-caller
+          # step CASE SCRIPT [VAR=VALUE...]: runs one step's script, as the
+          # runner would, with the stand-in first on PATH. Its output and
+          # status go to the case's directory.
+          step() {
+            local c="$RUNNER_TEMP/cases/$1" script=$2
+            shift 2
+            mkdir -p "$c/tmp"
+            : > "$c/output"
+            set +e
+            env PATH="$stub:$PATH" GH_TOKEN=stand-in GH_STUB_DIR="$c" GH_STUB_LOG="$c/calls" \
+              GITHUB_REPOSITORY="$repo" GITHUB_RUN_ID=1000 GITHUB_OUTPUT="$c/output" \
+              GITHUB_STEP_SUMMARY="$c/summary" RUNNER_TEMP="$c/tmp" "$@" \
+              bash -e "$dr/$script" > "$c/log" 2>&1
+            echo $? > "$c/status"
+            set -e
+            [ ! -e "$c/calls.misuse" ] || fail "$1: the stand-in was called in a way it does not expect: $(sed 's/::/: :/' "$c/log")"
+          }
+          case_dir() { mkdir -p "$RUNNER_TEMP/cases/$1"; echo "$RUNNER_TEMP/cases/$1"; }
+          status() { cat "$RUNNER_TEMP/cases/$1/status"; }
+          output() { sed -n "s/^$2=//p" "$RUNNER_TEMP/cases/$1/output"; }
+          logged() { grep -qF -- "$2" "$RUNNER_TEMP/cases/$1/log"; }
+          show() { sed 's/::/: :/' "$RUNNER_TEMP/cases/$1/log"; }
+
+          # The tag: a release's tag that could start a workflow command
+          # fails before anything prints it.
+          step tag-good dispatch.tag.sh RELEASE_TAG=publish-2026-12-01
+          if ! { [ "$(status tag-good)" = 0 ] && [ "$(output tag-good tag)" = publish-2026-12-01 ]; }; then show tag-good; fail "tag-good: a good tag was not passed on"; fi
+          step tag-bad dispatch.tag.sh RELEASE_TAG=$'publish-x\n::warning::injected'
+          if ! { [ "$(status tag-bad)" != 0 ] && ! logged tag-bad 'injected'; }; then show tag-bad; fail "tag-bad: a tag with a line break was not refused, or was printed"; fi
+
+          # The caller's file: the runs API's path first, GITHUB_WORKFLOW_REF
+          # when the API gives none, and neither is an error.
+          c=$(case_dir caller-api); echo '{"path": ".github/workflows/deploy-release.yml"}' > "$c/self.json"
+          step caller-api dispatch.caller.sh GITHUB_WORKFLOW_REF="$repo/.github/workflows/other.yml@refs/tags/publish-x"
+          if ! { [ "$(status caller-api)" = 0 ] && [ "$(output caller-api file)" = deploy-release.yml ]; }; then show caller-api; fail "caller-api: the runs API's path was not taken first"; fi
+          case_dir caller-ref > /dev/null
+          step caller-ref dispatch.caller.sh GITHUB_WORKFLOW_REF="$repo/.github/workflows/release.yaml@refs/tags/publish-x"
+          if ! { [ "$(status caller-ref)" = 0 ] && [ "$(output caller-ref file)" = release.yaml ]; }; then show caller-ref; fail "caller-ref: with no runs API answer, GITHUB_WORKFLOW_REF was not used"; fi
+          c=$(case_dir caller-none); echo '{"path": "dynamic/pages/pages-build-deployment"}' > "$c/self.json"
+          step caller-none dispatch.caller.sh GITHUB_WORKFLOW_REF=''
+          if ! { [ "$(status caller-none)" != 0 ] && logged caller-none 'cannot tell which workflow file called this one'; }; then show caller-none; fail "caller-none: with no usable source, the step did not fail with its error"; fi
+
+          # The dispatch: on the default branch, with the tag, at the API
+          # version that answers with the run's id. The 422 texts are gh's
+          # own, as a scratch run recorded them for #366.
+          dispatch_env=(FILE=deploy-release.yml TAG=publish-2026-12-01 DEFAULT_BRANCH=main)
+          c=$(case_dir dispatch-ok)
+          echo '{"workflow_run_id": 4242, "run_url": "https://api.github.com/repos/QuantEcon/harness-caller/actions/runs/4242", "html_url": "https://github.com/QuantEcon/harness-caller/actions/runs/4242"}' > "$c/dispatch.json"
+          step dispatch-ok dispatch.dispatch.sh "${dispatch_env[@]}"
+          want="POST repos/$repo/actions/workflows/deploy-release.yml/dispatches | header X-GitHub-Api-Version: 2026-03-10 | field ref=main | field inputs[tag]=publish-2026-12-01"
+          [ "$(status dispatch-ok)" = 0 ] || { show dispatch-ok; fail "dispatch-ok: the dispatch failed"; }
+          [ "$(cat "$c/calls")" = "$want" ] || fail "dispatch-ok: the call was [$(cat "$c/calls")], not [$want]"
+          [ "$(output dispatch-ok run-id)" = 4242 ] && [ "$(output dispatch-ok run-url)" = https://github.com/QuantEcon/harness-caller/actions/runs/4242 ] \
+            || fail "dispatch-ok: run-id [$(output dispatch-ok run-id)] and run-url [$(output dispatch-ok run-url)] are not the answer's"
+          grep -qF 'https://github.com/QuantEcon/harness-caller/actions/runs/4242' "$c/summary" || fail "dispatch-ok: the step summary does not link the dispatched run"
+          for pair in "no-trigger|Workflow does not have 'workflow_dispatch' trigger (HTTP 422)|has no workflow_dispatch trigger" \
+                      "no-input|Unexpected inputs provided: [\"tag\"] (HTTP 422)|takes no 'tag' input" \
+                      "no-file|Not Found (HTTP 404)|is not a workflow GitHub knows" \
+                      "other|Server Error (HTTP 500)|the dispatch of deploy-release.yml on main failed"; do
+            IFS='|' read -r name error says <<< "$pair"
+            c=$(case_dir "dispatch-$name"); printf '%s' "$error" > "$c/dispatch.error"
+            step "dispatch-$name" dispatch.dispatch.sh "${dispatch_env[@]}"
+            if ! { [ "$(status "dispatch-$name")" != 0 ] && logged "dispatch-$name" "$says"; }; then show "dispatch-$name"; fail "dispatch-$name: [$error] did not fail the step with [$says]"; fi
+          done
+          c=$(case_dir dispatch-no-id); echo '{}' > "$c/dispatch.json"
+          step dispatch-no-id dispatch.dispatch.sh "${dispatch_env[@]}"
+          if ! { [ "$(status dispatch-no-id)" != 0 ] && logged dispatch-no-id 'gave no run id'; }; then show dispatch-no-id; fail "dispatch-no-id: an answer with no workflow_run_id did not fail the step"; fi
+
+          # The wait: it polls until the run completes, through a failed
+          # call, and ends as the run ended; it stops at its time limit, and
+          # after five failed reads in a row.
+          run_json() { printf '{"id": 4242, "status": "%s", "conclusion": %s}\n' "$2" "$3" > "$1"; }
+          wait_env=(RUN_ID=4242 RUN_URL=https://github.com/QuantEcon/harness-caller/actions/runs/4242 POLL_SECONDS=0 POLL_LIMIT_SECONDS=60)
+          c=$(case_dir wait-success)
+          run_json "$c/run.1.json" queued null
+          run_json "$c/run.3.json" in_progress null   # run.2.json missing: that call fails, as a 502
+          run_json "$c/run.4.json" completed '"success"'
+          step wait-success dispatch.wait.sh "${wait_env[@]}"
+          [ "$(status wait-success)" = 0 ] || { show wait-success; fail "wait-success: a run that succeeded did not pass the step"; }
+          [ "$(wc -l < "$c/calls")" -eq 4 ] || fail "wait-success: $(wc -l < "$c/calls") polls, not 4"
+          for end in failure cancelled timed_out; do
+            c=$(case_dir "wait-$end"); run_json "$c/run.1.json" completed "\"$end\""
+            step "wait-$end" dispatch.wait.sh "${wait_env[@]}"
+            [ "$(status "wait-$end")" != 0 ] || { show "wait-$end"; fail "wait-$end: a run that ended $end passed the step"; }
+          done
+          logged wait-cancelled 'was cancelled' || fail "wait-cancelled: the error does not say the run was cancelled"
+          logged wait-failure 'ended [failure]' || fail "wait-failure: the error does not give the conclusion"
+          c=$(case_dir wait-never); run_json "$c/run.1.json" in_progress null
+          step wait-never dispatch.wait.sh RUN_ID=4242 RUN_URL=https://github.com/QuantEcon/harness-caller/actions/runs/4242 POLL_SECONDS=1 POLL_LIMIT_SECONDS=3
+          if ! { [ "$(status wait-never)" != 0 ] && logged wait-never 'had not finished'; }; then show wait-never; fail "wait-never: a run that never finished did not fail the step at its time limit"; fi
+          [ "$(wc -l < "$c/calls")" -ge 2 ] || fail "wait-never: $(wc -l < "$c/calls") polls in 3 seconds, one a second"
+          case_dir wait-unreadable > /dev/null   # no run.<n>.json: every read fails
+          step wait-unreadable dispatch.wait.sh "${wait_env[@]}"
+          if ! { [ "$(status wait-unreadable)" != 0 ] && logged wait-unreadable 'could not be read'; }; then show wait-unreadable; fail "wait-unreadable: a run that could never be read did not fail the step"; fi
+          [ "$(wc -l < "$RUNNER_TEMP/cases/wait-unreadable/calls")" -eq 5 ] || fail "wait-unreadable: $(wc -l < "$RUNNER_TEMP/cases/wait-unreadable/calls") reads, not 5"
+
+          [ "$bad" -eq 0 ]
+          echo "✅ the tag, the caller's file, the dispatch and the wait each did what their cases say"
+
+      - name: The marker and its check, against a local web server
+        run: |
+          set -euo pipefail
+          bad=0
+          fail() { echo "::error::$*"; bad=1; }
+          dr="$RUNNER_TEMP/dr" site="$RUNNER_TEMP/site"
+          mkdir -p "$site"
+          python3 -m http.server 8471 --bind 127.0.0.1 --directory "$site" > "$RUNNER_TEMP/http.log" 2>&1 &
+          for _ in $(seq 50); do curl -s -o /dev/null http://127.0.0.1:8471/ && break; sleep 0.2; done
+
+          # The marker: a name new to this run and attempt, at the site's root.
+          : > "$RUNNER_TEMP/marker.out"
+          GITHUB_OUTPUT="$RUNNER_TEMP/marker.out" GITHUB_RUN_ID=777 GITHUB_RUN_ATTEMPT=2 \
+            BUILD_DIR="$site" TAG=publish-2026-12-01 bash -e "$dr/upload.marker.sh" > /dev/null
+          marker=$(sed -n 's/^marker=//p' "$RUNNER_TEMP/marker.out")
+          body=$(sed -n 's/^body=//p' "$RUNNER_TEMP/marker.out")
+          [ "$marker" = deploy-release-777-2.txt ] || fail "the marker is named [$marker], not deploy-release-777-2.txt"
+          if ! { [ "$(cat "$site/$marker")" = "$body" ] && [ "$body" = 'publish-2026-12-01 777-2' ]; }; then fail "the marker holds [$(cat "$site/$marker")], not the body [$body] it reports"; fi
+
+          # check CASE [VAR=VALUE...]: the verify job's script; its status.
+          check() {
+            local name=$1
+            shift
+            set +e
+            env PAGE_URL=http://127.0.0.1:8471/ MARKER="$marker" BODY="$body" TRIES=4 WAIT=1 "$@" \
+              bash -e "$dr/verify.check.sh" > "$RUNNER_TEMP/check-$name.log" 2>&1
+            echo $? > "$RUNNER_TEMP/check-$name.status"
+            set -e
+          }
+          ok() { [ "$(cat "$RUNNER_TEMP/check-$1.status")" = 0 ]; }
+          show() { sed 's/::/: :/' "$RUNNER_TEMP/check-$1.log"; }
+
+          check served
+          ok served || { show served; fail "served: the site served the marker, and the check failed"; }
+          mv "$site/$marker" "$RUNNER_TEMP/held"
+          ( sleep 2; mv "$RUNNER_TEMP/held" "$site/$marker" ) &
+          mover=$!
+          check late
+          wait "$mover"
+          ok late || { show late; fail "late: the marker appeared after 2 s, within the tries, and the check failed"; }
+          echo 'publish-2026-11-30 776-1' > "$site/$marker"
+          check stale
+          if ! { ! ok stale && grep -q 'does not serve this run' "$RUNNER_TEMP/check-stale.log"; }; then show stale; fail "stale: another deploy's marker passed the check"; fi
+          rm "$site/$marker"
+          check never
+          ! ok never || { show never; fail "never: a site that never served the marker passed the check"; }
+          check no-url PAGE_URL=''
+          ! ok no-url || { show no-url; fail "no-url: an empty page URL passed the check"; }
+
+          [ "$bad" -eq 0 ]
+          echo "✅ the marker is new to the run and attempt, and only a site that serves it with this run's body passes"
+
+      # The notebooks job's check, mirror and push, against local bare
+      # repositories standing in for companion repositories, served at a
+      # file:// SERVER. No git identity in the environment: one there would
+      # override the bot identity the mirror gives its commit with -c.
+      - name: The notebooks job, against a local bare repository
+        run: |
+          set -euo pipefail
+          unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
+          bad=0
+          fail() { echo "::error::$*"; bad=1; }
+          dr="$RUNNER_TEMP/dr" srv="$RUNNER_TEMP/srv"
+          server="file://$srv"
+          # step CASE SCRIPT [VAR=VALUE...]: one step's script, as the runner
+          # runs it, in a temporary directory of the case's own.
+          step() {
+            local c="$RUNNER_TEMP/nb-cases/$1" script=$2
+            shift 2
+            mkdir -p "$c/tmp"
+            : > "$c/output"
+            set +e
+            env GITHUB_OUTPUT="$c/output" RUNNER_TEMP="$c/tmp" "$@" bash -e "$dr/$script" > "$c/log" 2>&1
+            echo $? > "$c/status"
+            set -e
+          }
+          status() { cat "$RUNNER_TEMP/nb-cases/$1/status"; }
+          output() { sed -n "s/^$2=//p" "$RUNNER_TEMP/nb-cases/$1/output"; }
+          logged() { grep -qF -- "$2" "$RUNNER_TEMP/nb-cases/$1/log"; }
+          show() { sed 's/::/: :/' "$RUNNER_TEMP/nb-cases/$1/log"; }
+          files() { git -C "$srv/$1.git" ls-tree -r --name-only main | LC_ALL=C sort | paste -sd' ' -; }
+          head_of() { git -C "$srv/$1.git" rev-parse -q --verify main || true; }
+          # commit_to REPO FILE: a commit from outside the workflow, as a
+          # person or another tool would push it, from a clone of its own.
+          commit_to() {
+            local w="$RUNNER_TEMP/outside-${1//\//-}-$2"
+            git clone -q "$srv/$1.git" "$w"
+            echo "$2" > "$w/$2"
+            git -C "$w" add -A
+            git -C "$w" -c user.name=outside -c user.email=outside@example.invalid commit -q -m "outside: $2"
+            git -C "$w" push -q origin HEAD:main
+          }
+
+          # The site: two notebooks, one in a folder, and a file that is not one.
+          site="$RUNNER_TEMP/nb-site"
+          mkdir -p "$site/_notebooks/sub" "$RUNNER_TEMP/nb-bare-site"
+          echo '{"a": 1}' > "$site/_notebooks/a.ipynb"
+          echo '{"c": 1}' > "$site/_notebooks/sub/c.ipynb"
+          echo 'not a notebook' > "$site/_notebooks/notes.txt"
+          mirror_env=(TAG=publish-harness COMMIT=0123456789abcdef0123456789abcdef01234567
+                      PAGE_URL=https://example.invalid/harness/ SOURCE=QuantEcon/harness SERVER="$server")
+          push() {   # push CASE MIRROR-CASE REPO
+            step "$1" notebooks.push.sh TOKEN=harness-secret REPOSITORY="QuantEcon/$3" TAG=publish-harness SERVER="$server" \
+              DIR="$(output "$2" dir)" BRANCH="$(output "$2" branch)" COUNT="$(output "$2" count)"
+          }
+          mkdir -p "$srv/QuantEcon"
+          for r in x y z; do git init -q --bare -b main "$srv/QuantEcon/$r.notebooks.git"; done
+
+          # (a) The check: a good name passes; no token fails; a line break
+          # fails and is not echoed.
+          step check-ok notebooks.check.sh REPOSITORY=QuantEcon/x.notebooks HAVE_TOKEN=true
+          [ "$(status check-ok)" = 0 ] || { show check-ok; fail "check-ok: a good name and a token were refused"; }
+          step check-token notebooks.check.sh REPOSITORY=QuantEcon/x.notebooks HAVE_TOKEN=false
+          if ! { [ "$(status check-token)" != 0 ] && logged check-token 'no notebooks-token secret'; }; then show check-token; fail "check-token: no token was not refused"; fi
+          step check-break notebooks.check.sh REPOSITORY=$'QuantEcon/x\n::warning::injected' HAVE_TOKEN=true
+          if ! { [ "$(status check-break)" != 0 ] && ! logged check-break 'injected'; }; then show check-break; fail "check-break: a name with a line break was not refused, or was echoed"; fi
+
+          # (b) The first mirror into an empty repository: the two notebooks
+          # and a README, committed by the bot, and no token in .git/config.
+          step first notebooks.mirror.sh REPOSITORY=QuantEcon/x.notebooks SITE="$site" "${mirror_env[@]}"
+          if ! { [ "$(status first)" = 0 ] && [ "$(output first changed)" = true ] && [ "$(output first count)" = 2 ]; }; then show first; fail "first: the mirror did not report two notebooks to push"; fi
+          push first-push first x.notebooks
+          [ "$(status first-push)" = 0 ] || { show first-push; fail "first-push: the push failed"; }
+          got=$(files QuantEcon/x.notebooks 2> /dev/null || true)
+          [ "$got" = "README.md a.ipynb sub/c.ipynb" ] || fail "first: main holds [$got], not [README.md a.ipynb sub/c.ipynb]"
+          bot='github-actions[bot]|41898282+github-actions[bot]@users.noreply.github.com'
+          who=$(git -C "$srv/QuantEcon/x.notebooks.git" log -1 --format='%an|%ae|%cn|%ce|%s' main 2> /dev/null || true)
+          [ "$who" = "$bot|$bot|Notebooks of publish-harness, built from commit 0123456" ] || fail "first: the commit is [$who]"
+          # The token, or a header holding it as actions/checkout writes one.
+          if grep -qiF -e harness-secret -e "$(printf x-access-token:harness-secret | base64 -w0)" -e extraheader "$(output first dir)/.git/config"; then
+            fail "first: the token, or a header holding it, is in the clone's .git/config"
+          fi
+
+          # (c) The same tag again: nothing to push.
+          step again notebooks.mirror.sh REPOSITORY=QuantEcon/x.notebooks SITE="$site" "${mirror_env[@]}"
+          if ! { [ "$(status again)" = 0 ] && [ "$(output again changed)" = false ]; }; then show again; fail "again: the same release again did not give changed=false"; fi
+
+          # (d) A repository as today's are: its environment.yml and a notebook
+          # the release no longer has are deleted.
+          commit_to QuantEcon/y.notebooks environment.yml
+          commit_to QuantEcon/y.notebooks stale.ipynb
+          step seeded notebooks.mirror.sh REPOSITORY=QuantEcon/y.notebooks SITE="$site" "${mirror_env[@]}"
+          push seeded-push seeded y.notebooks
+          got=$(files QuantEcon/y.notebooks 2> /dev/null || true)
+          if ! { [ "$(status seeded-push)" = 0 ] && [ "$got" = "README.md a.ipynb sub/c.ipynb" ]; }; then show seeded; show seeded-push; fail "seeded: main holds [$got], so environment.yml or stale.ipynb was kept"; fi
+
+          # (e) A site with no _notebooks/: the mirror fails, and main is as it was.
+          before=$(head_of QuantEcon/x.notebooks)
+          step none notebooks.mirror.sh REPOSITORY=QuantEcon/x.notebooks SITE="$RUNNER_TEMP/nb-bare-site" "${mirror_env[@]}"
+          if ! { [ "$(status none)" != 0 ] && logged none 'holds no notebook'; }; then show none; fail "none: a site with no notebooks did not fail with 'holds no notebook'"; fi
+          [ "$(head_of QuantEcon/x.notebooks)" = "$before" ] || fail "none: main changed"
+
+          # (f) A push from outside between the mirror and the push: the push
+          # fails with its own error, and main keeps the outside commit.
+          step raced notebooks.mirror.sh REPOSITORY=QuantEcon/z.notebooks SITE="$site" "${mirror_env[@]}"
+          commit_to QuantEcon/z.notebooks outside.txt
+          outside=$(head_of QuantEcon/z.notebooks)
+          push raced-push raced z.notebooks
+          if ! { [ "$(status raced-push)" != 0 ] && logged raced-push 'was refused'; }; then show raced-push; fail "raced: a push that an outside commit beat did not fail with its own error"; fi
+          [ "$(head_of QuantEcon/z.notebooks)" = "$outside" ] || fail "raced: main lost the outside commit"
+
+          [ "$bad" -eq 0 ] || exit 1
+          echo "✅ the notebooks job's check, mirror and push did what each case says"
 
   # ==========================================================================
   # preview-* — the pinned CLIs and the deploy decision (a real deploy needs
@@ -6989,6 +8304,7 @@ jobs:
       - env-container-update
       - latex-seed
       - latex-hit
+      - latex-hit-other-host
       - latex-fallback
       - latex-timeout
       - latex-inputs
@@ -7017,8 +8333,11 @@ jobs:
       - dc-node-minimum
       - publish-release-packaging
       - publish-modes
+      - publish-deploy-retry
+      - publish-release-repository
       - restore-round-trip
       - restore-refuses
+      - deploy-release-steps
       - preview-cli-install
       - preview-change-detection
       - preview-decide

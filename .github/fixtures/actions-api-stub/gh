@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+#
+# A stand-in for the gh api calls deploy-release's dispatch job makes, for
+# the harness's deploy-release-steps job, which puts this directory first on
+# PATH:
+#   gh api repos/<repo>/actions/runs/<this run>             the run's own record
+#   gh api -X POST -H <header> repos/<repo>/actions/workflows/<file>/dispatches \
+#     -f ref=<branch> -f inputs[tag]=<tag>                  the dispatch
+#   gh api repos/<repo>/actions/runs/<another run>           the dispatched run
+# Each case is a directory, $GH_STUB_DIR, holding the answers:
+#   self.json        this run's record; without it the call fails, as a 404
+#   dispatch.json    the dispatch's answer, or
+#   dispatch.error   a message the dispatch fails with, as gh prints an API error
+#   run.<n>.json     the dispatched run's record on the n-th call, the last one
+#                    repeating; a missing one, or none at all, fails that call,
+#                    as a 502
+# A failed call prints the API's error body on stdout and gh's line on stderr,
+# as gh does.
+# Each call is appended to $GH_STUB_LOG as one line: the method, the endpoint,
+# then each header and field in the order given. A call this stand-in does not
+# expect, or one without GH_TOKEN, also touches $GH_STUB_LOG.misuse, so that a
+# job cannot pass on a refusal that came from the stand-in.
+
+set -euo pipefail
+
+: "${GH_STUB_DIR:?GH_STUB_DIR is required}"
+: "${GH_STUB_LOG:?GH_STUB_LOG is required}"
+
+misuse() {
+  echo "stub gh: $*" >&2
+  touch "$GH_STUB_LOG.misuse"
+  exit 2
+}
+
+[ -n "${GH_TOKEN:-}" ] || misuse "GH_TOKEN is not set"
+[ "${1:-}" = api ] || misuse "unexpected command [$*]"
+shift
+method=GET endpoint='' extras=()
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -X) method=${2:?}; shift 2 ;;
+    -H) extras+=("header $2"); shift 2 ;;
+    -f) extras+=("field $2"); shift 2 ;;
+    -*) misuse "unexpected option [$1]" ;;
+    *) [ -z "$endpoint" ] || misuse "two endpoints [$endpoint] and [$1]"; endpoint=$1; shift ;;
+  esac
+done
+{ printf '%s %s' "$method" "$endpoint"; [ "${#extras[@]}" -eq 0 ] || printf ' | %s' "${extras[@]}"; printf '\n'; } >> "$GH_STUB_LOG"
+
+fail() {
+  jq -cn --arg m "${1% (HTTP *}" --arg s "${1##*HTTP }" '{message: $m, status: ($s | rtrimstr(")"))}'
+  echo "gh: $1" >&2
+  exit 1
+}
+repo="repos/$GITHUB_REPOSITORY"
+case "$method $endpoint" in
+  "GET $repo/actions/runs/$GITHUB_RUN_ID")
+    [ -f "$GH_STUB_DIR/self.json" ] || fail "Not Found (HTTP 404)"
+    cat "$GH_STUB_DIR/self.json"
+    ;;
+  "POST $repo/actions/workflows/"*/dispatches)
+    if [ -f "$GH_STUB_DIR/dispatch.error" ]; then
+      fail "$(cat "$GH_STUB_DIR/dispatch.error")"
+    fi
+    cat "$GH_STUB_DIR/dispatch.json"
+    ;;
+  "GET $repo/actions/runs/"*)
+    n=$(( $(cat "$GH_STUB_DIR/.run-calls" 2> /dev/null || echo 0) + 1 ))
+    echo "$n" > "$GH_STUB_DIR/.run-calls"
+    last=$(find "$GH_STUB_DIR" -maxdepth 1 -name 'run.*.json' | sed 's/.*run\.\([0-9]*\)\.json/\1/' | sort -n | tail -1)
+    [ -n "$last" ] || fail "Server Error (HTTP 502)"
+    [ "$n" -le "$last" ] || n=$last
+    [ -f "$GH_STUB_DIR/run.$n.json" ] || fail "Server Error (HTTP 502)"
+    cat "$GH_STUB_DIR/run.$n.json"
+    ;;
+  *) misuse "unexpected call [$method $endpoint]" ;;
+esac

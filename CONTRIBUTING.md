@@ -137,11 +137,52 @@ The gate does not reach:
 - `setup-environment` outside a container, `setup-latex`, `deploy-cloudflare` and
   `preview-workers`, since the gate builds in a container and deploys to no Worker. Stage them
   with a throwaway workflow on a canary branch, or for `preview-workers` a canary PR as above;
-- the `deploy-release` reusable workflow, which the gate does not call. Stage it with a caller on a
-  canary branch pinned to `quantecon/actions/.github/workflows/deploy-release.yml@vX.Y.Z`, and
-  dispatch it from a `publish-*` tag on that branch, since the canary's `github-pages` environment
-  admits only `main` and `publish*` tags; its actions still run at `v0`, so a release that also
-  changes an action ships the action first;
+- the `deploy-release` reusable workflow, which the gate does not call. Stage it with a caller on
+  the canary's `main` pinned to `quantecon/actions/.github/workflows/deploy-release.yml@vX.Y.Z`,
+  whose calling job grants `actions: write` beside `contents: read`, `pages: write` and
+  `id-token: write`: without it every run fails at startup, a rollback's too. A dispatch on `main`
+  tests the rollback, and needs the workflow on the default branch. A release that a person
+  publishes, or re-publishes, tests the release event, if its tag's commit has the same pinned
+  caller. Re-publish a release whose tag exists already, such as the one a tag push to `publish.yml`
+  made: a release published on a new `publish*` tag creates the tag, whose push also starts the
+  canary's `publish.yml`, and the release holds no site until that run attaches one. Push that tag
+  before anything deploys its commit from `main`: a tag push at a commit already deployed can report
+  success and deploy nothing (#379), and its run then makes no release. The release's run deploys
+  nothing itself: it dispatches the caller on `main` with the tag and waits, and the dispatched
+  run's `verify` reads that deploy's marker back from the site. So a green release run is a deploy
+  that landed, at a commit already deployed included, which a re-published release in the canary
+  usually is (#366). The canary's caller sets `notebooks-repository`, so each deploy also mirrors
+  the release's notebooks into `QuantEcon/test-actions-lecture-intro.notebooks`. Check, and report
+  in the release PR:
+  1. two release-event publishes on one day at the same commit: each release run green, each
+     dispatched run's `verify` passing, and the site serving the second, read by a file nobody
+     has requested yet, since the Pages CDN ignores a query string;
+  2. a rollback dispatch that deploys in its own run, with its `dispatch` job skipped, and `verify`
+     passing;
+  3. a release for a tag that does not start with `publish-`, whose run skips every job;
+  4. each deploy's `notebooks` job: what it pushed to the companion, or that it found nothing to
+     push, since the release's notebooks were there already;
+  5. optionally, the caller without `actions: write`, which fails at startup with no job run.
+
+  While the caller is pinned, the canary's drift check is red on it, and a scheduled watch reports
+  that, so keep the pinned window short. Once `v0` has moved, move the caller's pin to `@v0`, and
+  run it once through `@v0`: a dispatch on `main`, or a re-publish, whose release run dispatches
+  the caller on `main`. Then let step 6's `publish.yml` leave the site on a marked build.
+  Its actions still run at `v0`, so a release that also changes an action ships the action first;
+- `publish-gh-pages`' `release-repository` and `release-tag`, which create a tag and a release in
+  another repository, and which the gate does not pass. Stage them with a throwaway workflow on a
+  canary branch that deploys nothing: it restores one of the canary's releases with
+  `restore-gh-pages`, and passes that site to `publish-gh-pages@vX.Y.Z` with `mode: release`,
+  `release-repository: QuantEcon/test-lecture-dp`, a `release-tag` that is new there, and a
+  `github-token` that can write that repository's contents, the canary's `QUANTECON_SERVICES_PAT`.
+  Before the release, check that the token's account can push there, that the tag does not exist
+  yet, and which workflows QuantEcon/test-lecture-dp holds: creating the tag is a push there, which
+  starts them. A stand-in workflow there on `release: published`, added for the proof and removed
+  after it, shows that the release is published with its three assets already attached. Then read
+  the release back with `gh release download`, since `restore-gh-pages` reads only its own
+  repository's releases: `sha256sum --check` on its checksum, the manifest's `commit` and
+  `repository` the run's own, and the archive equal to the site the workflow restored. Afterwards,
+  delete the canary branch, and the release and its tag in QuantEcon/test-lecture-dp;
 - a scenario of the release's own, such as a cache restored across several pushes;
 - how consumers fetch the actions by tag. The gate runs them from a checkout, and rewrites
   `build-jupyter-cache`'s four nested `@v0` calls to that checkout, so its siblings run at the

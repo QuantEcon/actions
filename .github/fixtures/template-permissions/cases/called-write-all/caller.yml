@@ -1,0 +1,6 @@
+on: workflow_dispatch
+jobs:
+  deploy:
+    permissions:
+      contents: write
+    uses: quantecon/actions/.github/workflows/called-write-all.yml@v0

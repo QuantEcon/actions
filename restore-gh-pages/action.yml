@@ -173,8 +173,11 @@ runs:
     # GNU tar already keeps an absolute path inside the site, and fails on a
     # path that holds '..'. The check after it refuses symlinks and the like,
     # which upload-pages-artifact would follow, and publish what they point at
-    # on the runner. The names it lists are printed escaped, two spaces in, so
-    # that none can start a workflow command.
+    # on the runner. The names it lists are printed escaped, each after '  - ',
+    # and the '-' is what keeps one from starting a workflow command: the
+    # runner trims leading whitespace before it looks for '::', and %q leaves
+    # ':' as it is (#362). The list is written to a file and printed from it,
+    # so that the harness can check what was printed.
     - name: Extract the site
       id: extract
       shell: bash
@@ -194,14 +197,15 @@ runs:
         fi
         find "$SITE" ! -type f ! -type d -print0 > "$DIR/other"
         if [ -s "$DIR/other" ]; then
-          echo "Neither files nor directories:"
           N=0
           while IFS= read -r -d '' path; do
             N=$((N + 1))
             if [ "$N" -le 20 ]; then
-              printf '  %q\n' "${path#"$SITE"/}"
+              printf '  - %q\n' "${path#"$SITE"/}"
             fi
-          done < "$DIR/other"
+          done < "$DIR/other" > "$DIR/listed"
+          echo "Neither files nor directories:"
+          cat "$DIR/listed"
           rm -rf "$SITE"
           annotate error "$ARCHIVE holds something other than files and directories, such as a symlink ($N in all, listed above). publish-gh-pages makes no such archive, so it was not restored"
           exit 1

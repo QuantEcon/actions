@@ -1,5 +1,5 @@
 # The canary's differences from templates/ at v0 that it keeps on purpose
-# (#310). The canary, QuantEcon/test-actions-lecture-intro, runs these four
+# (#310). The canary, QuantEcon/test-actions-lecture-intro, runs these five
 # workflows as the templates ship them, so that a real lecture repository
 # runs what consumers copy. canary-watch.yml's drift job compares each with
 # the template of the same name (scripts/canary-drift.py), as YAML: comments,
@@ -113,3 +113,11 @@ publish.yml:
     why: The canary's asset name, in place of the template's example.
 
 restore.yml: []
+
+deploy-release.yml:
+  - path: jobs.deploy.with.notebooks-repository
+    value: QuantEcon/test-actions-lecture-intro.notebooks
+    why: The template's notebooks mirror, switched on, so the canary proves it on every release and rollback, into its public companion repository, which holds nothing else.
+  - path: jobs.deploy.secrets
+    value: {notebooks-token: '${{ secrets.QUANTECON_SERVICES_PAT }}'}
+    why: The token the mirror pushes with, the template's commented secrets lines switched on with it.

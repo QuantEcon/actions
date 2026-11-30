@@ -1,0 +1,12 @@
+name: 'configure-pages stand-in'
+description: >-
+  Stands in for actions/configure-pages in the harness's publish-deploy-retry
+  job. The real one fails in a repository with no Pages site, as this one is,
+  before publish-gh-pages reaches its deploy. publish-gh-pages reads none of its
+  outputs, so this does nothing.
+runs:
+  using: composite
+  steps:
+    - name: Stand in for configure-pages
+      shell: bash
+      run: echo "configure-pages stand-in"

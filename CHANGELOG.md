@@ -31,6 +31,94 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   runs the same `jb build` command. An explicit `extra-args: ''`, or one of whitespace alone, now
   gives `-W --keep-going`, where it gave `jb build` no flags beyond `-n`. (#337)
 
+## [0.23.0] - 2026-11-30
+
+### Added
+- **`publish-gh-pages`: `release-repository` and `release-tag`**, for `mode: release`: attach the
+  site to a new release in another repository, for a lecture series whose site is built elsewhere
+  (QuantEcon/project-monorepo#78). The action creates `release-tag` in `release-repository` at the
+  head of its default branch, and fails if the tag is there already, so a publish never moves a
+  tag or adds to another's release. It then creates the tag's release with gh, which publishes it
+  only once the archive, checksum and manifest are attached, so a `release: published` workflow
+  there, such as `deploy-release`, finds them. If the release cannot be made once the tag is, gh
+  deletes its draft and the action deletes the tag, unless a release of it is still there, so a
+  re-run can take the same tag. The run need not be triggered by a tag. Creating the tag is a push
+  there, which starts that repository's workflows on such tags, so a series' own `publish.yml` on
+  `publish*` tags must be disabled first; the manual says so. The token is `github-token`, which
+  must be able to write that repository's contents, and the runner needs gh. `asset-name` then
+  defaults from that repository's name. The manifest's `commit` and `repository` stay the run's,
+  the build's source; `repository`'s meaning is unchanged, and the manual now says it is the
+  repository the run built. Both inputs are empty by default, and then nothing changes, except that
+  the release-assets step now gets only whether a token was given, not the token. Either input
+  alone, either with another `mode`, an owner that is not a GitHub login, a tag git refuses or
+  `restore-gh-pages` cannot read, or an empty `github-token` fails the job before anything runs. A
+  harness job, `publish-release-repository`, checks the tag, the release, a failed release with
+  and without gh's cleanup, a re-run under the same tag, and the refusals, against a stand-in
+  `gh`. (#354)
+- **`deploy-release`: the release's notebooks, mirrored into a companion repository** (#356). With
+  the new input `notebooks-repository`, such as `QuantEcon/lecture-python-intro.notebooks`, and the
+  new secret `notebooks-token`, passed by name, a job, `notebooks`, runs after `verify`, in the run
+  that deploys: on a release event, the dispatched one. It restores the release again and makes the
+  repository's default branch hold every `*.ipynb` under the site's `_notebooks/`, at its path, and
+  a README it writes, and nothing else: the README gives the site's address, the tag, the commit the
+  site was built from, and that each release replaces it. A notebook the release no longer has is
+  deleted, and so is any other file there, so a companion repository's `environment.yml` goes at the
+  first mirror. The repository must be public, and may be empty. Each new release commits, since the
+  README names its tag. It commits only on a change, pushes without `--force`, and holds the token
+  on the push step alone. A release with no notebook fails the job before anything is pushed. Its
+  concurrency group is `deploy-release-notebooks-<repository>`. Without `notebooks-repository`
+  nothing changes: the job is skipped. A rollback puts that release's notebooks back too. A refused
+  push has its own error. The template carries the three lines, commented out.
+  `deploy-release-steps` runs the job's check, mirror and push against local bare repositories.
+
+### Changed
+- ⚠️ **BREAKING** **`deploy-release`**: a release now deploys through a run of its own, and every
+  deploy is read back from the site. deploy-pages names a Pages deployment after the run's commit,
+  and on a `release` event at a commit already deployed, the usual case for a series whose site is
+  built elsewhere, its deploy could report success and change nothing (`actions/deploy-pages#383`).
+  So a release's run no longer deploys: a new `dispatch` job dispatches the caller's own workflow on
+  the default branch, with the release's tag as its `tag` input, waits for that run, and ends as it
+  ended. It finds the caller's file from the runs API's record of the run, or from
+  `GITHUB_WORKFLOW_REF`, and holds `actions: write` alone. The `upload` job writes a marker file new
+  to each run into the site, and a new `verify` job fetches it from the deployed site and fails if
+  the site does not serve it. In a release's run, `page-url` and `commit` are now empty.
+  **Migration:** add `actions: write` to the calling job's `permissions:`, as
+  `templates/deploy-release.yml` now has it. Without it every run fails at startup, a rollback's
+  too, since GitHub checks each called job's permissions before the run starts. The caller must also
+  be on the default branch, with its `workflow_dispatch` input `tag`, and the `publish*` tag pattern
+  in the `github-pages` environment is no longer needed. The new harness job `deploy-release-steps`
+  runs the dispatch, its wait and the marker check against a stand-in for the Actions API and a
+  local web server, and the gate checks that each template job calling a reusable workflow grants
+  what that workflow's jobs ask for. (#366)
+
+### Fixed
+- **`publish-gh-pages`**: a deploy that fails before it has created a deployment is now tried again,
+  after 15 seconds and then after 60. deploy-pages looks the site's artifact up once, in a list of
+  the run's artifacts that can lag the upload by seconds, by about 46 seconds in one report upstream
+  (`actions/deploy-pages#451`), and a miss failed the job, which left the site on its previous build
+  and the tag without release assets. A deploy that created a deployment and then failed is not
+  tried again, so nothing deploys twice. When a later attempt succeeds, a warning says which; when
+  none does, the job fails before the release assets, as before, and a deploy that fails before
+  creating a deployment for another reason now fails about 75 seconds later. `page-url` is now set
+  only by a deploy that succeeded: when a deployment was created and then failed, it is empty, where
+  it used to carry that deployment's URL. In `mode: all` the artifact is now named for the run
+  attempt, as `github-pages-1`, not `github-pages`, so that a re-run of the job deploys its own
+  upload, where deploy-pages refused the two artifacts of that name. `upload` and `deploy` keep
+  `github-pages`. No workflow in the QuantEcon organisation reads `mode: all`'s artifact by name.
+  The new harness job `publish-deploy-retry` runs a copy of the action with stand-ins for
+  configure-pages and deploy-pages, since this repository has no Pages site, and checks each case.
+  The harness's downloads of an artifact uploaded earlier in the same job, in `publish-modes`,
+  `build-fail-guard` and `bjc-fail-guard`, which missed the same way, are tried again after the same
+  waits. (#359)
+- **`restore-gh-pages`**: when a release's archive holds something other than files and
+  directories, such as a symlink, the names the action lists before it fails are now each printed
+  after a `-`, so that none can start a workflow command. They were printed after two spaces alone,
+  which did not stop one: the runner trims leading whitespace before it looks for `::`, and the
+  escaping leaves `:` as it is, so a name that started with `::` was read as a command. Such an
+  archive has already matched the release's checksum, and the job fails straight after the list.
+  The harness's `restore-refuses` job now packs a symlink named `::warning::harness-362` and checks
+  how its line was printed. (#362)
+
 ## [0.22.0] - 2026-11-28
 
 ### Added

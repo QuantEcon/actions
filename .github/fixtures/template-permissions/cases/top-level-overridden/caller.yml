@@ -1,0 +1,6 @@
+on: workflow_dispatch
+jobs:
+  deploy:
+    permissions:
+      actions: write
+    uses: quantecon/actions/.github/workflows/called-top-overridden.yml@v0

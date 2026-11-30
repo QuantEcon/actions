@@ -1,0 +1,6 @@
+on: workflow_dispatch
+jobs:
+  deploy:
+    permissions:
+      contents: read
+    uses: quantecon/actions/.github/workflows/empty.yml@v0
