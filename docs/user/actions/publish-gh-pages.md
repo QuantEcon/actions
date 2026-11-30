@@ -254,7 +254,7 @@ With `create-release-assets: 'true'` and `mode: all`, or with `mode: release`, a
 
 | File | Contents |
 |---|---|
-| `<asset-name>-<tag>.tar.gz` | The whole of `build-dir`, including any `CNAME` file, as a gzip-compressed tar whose paths are relative to `build-dir`, as in `./index.html`. |
+| `<asset-name>-<tag>.tar.gz` | The whole of `build-dir`, including any `CNAME` file, but never the read-back's marker, as a gzip-compressed tar whose paths are relative to `build-dir`, as in `./index.html`. |
 | `<asset-name>-checksum.txt` | One line in `sha256sum`'s format: the archive's SHA-256 in hexadecimal, two spaces, and the archive's file name, with no directory. |
 | `<asset-name>-manifest.json` | A JSON object that describes the archive, with the fields below. |
 
@@ -300,6 +300,8 @@ This is the contract, and this repository's tests check each part of it on every
 2. **Point the domain's DNS at GitHub Pages**, at the domain's provider: for a subdomain such as `lectures.example.org`, a `CNAME` record pointing at `<owner>.github.io`. GitHub's [custom domain guide](https://docs.github.com/en/pages/configuring-a-custom-domain-for-your-github-pages-site) gives the records for an apex domain.
 3. **Turn on Enforce HTTPS** in the same settings, once GitHub has issued the certificate, which can take a while after the DNS change.
 
+While a domain is being set up or moved, and its DNS or certificate isn't ready, `mode: all`'s read-back may not be able to read the site, and fails the job: set `verify-deploy: 'false'` until the domain serves the site.
+
 ## Moving from a `gh-pages` branch
 
 A repository that publishes by pushing to a branch, with peaceiris/actions-gh-pages or a similar action, moves over in six steps:
@@ -331,7 +333,9 @@ A repository that publishes by pushing to a branch, with peaceiris/actions-gh-pa
 
 **A warning that `The site deployed, on attempt 2 of 3`, or 3 of 3.** The site is published, and there is nothing to do. The earlier attempts failed before creating a deployment, usually because the run's list of artifacts had not yet caught up with the upload. Their error annotations stay in the log, and need no action.
 
-**`the deploy reported success, but the site does not serve this run's marker: … answered 404`.** GitHub Pages can drop a deploy from a tag at a commit it has already deployed: deploy-pages reports success, and the site stays as it was ([#379](https://github.com/QuantEcon/actions/issues/379), `actions/deploy-pages#383`). Tagging a commit again to rebuild the site is the usual way to meet it. The release assets, if asked for, are attached all the same, and the error says so. To publish the site, put a new commit on the default branch (`git commit --allow-empty` makes one with no changes) and tag that. A workflow whose deploy also runs on `workflow_dispatch` can instead be dispatched on the default branch, which deploys; that run skips the release assets, which the tag's run has already made. Re-running the failed run deploys the same tag at the same commit again, which Pages can drop the same way. A tag pushed again at a commit already deployed, with nothing new to publish, fails here too, and needs nothing done. With `verify-deploy: 'false'`, or in the split modes, which do not read the site back, the same drop leaves the run green and the site on the earlier build.
+**`the deploy reported success, but the site does not serve this run's marker: … answered 404`.** GitHub Pages can drop a deploy from a tag at a commit it has already deployed: deploy-pages reports success, and the site stays as it was ([#379](https://github.com/QuantEcon/actions/issues/379), `actions/deploy-pages#383`). Tagging a commit again to rebuild the site is the usual way to meet it. The release assets, if asked for, are attached all the same, and the error says so. To publish the site, put a new commit on the default branch (`git commit --allow-empty` makes one with no changes) and tag that. A workflow whose deploy also runs on `workflow_dispatch` can instead be dispatched on the default branch, which deploys; that run skips the release assets, which the tag's run has already made. Re-running the failed run deploys the same tag at the same commit again, which Pages can drop the same way. A tag pushed again at a commit already deployed, with nothing new to publish, fails here too, and needs nothing done. On a run not triggered by a tag, such as a dispatch of `restore.yml`, the error says to start a new run instead: dispatch the workflow again, or push a new commit to the default branch and publish from that.
+
+**The run is green, but the site still shows the earlier build, after a tag at a commit already deployed.** With `verify-deploy: 'false'`, or in the split modes, which do not read the site back, a deploy GitHub Pages dropped leaves the run green. It is the drop in the entry above: publish the site as it says.
 
 **`the site could not be read back, so this deploy cannot be confirmed`.** The last try was not answered 404, so the read-back cannot say the deploy was dropped, as above, but it got no marker either. The error gives the last answer: a 200 whose content is not the marker, as a sign-in page at the end of a redirect would be; another HTTP status; or no answer, with `curl`'s error. Check the site by hand. A site that needs a sign-in, or a runner that cannot reach it, cannot be read back: set `verify-deploy: 'false'` for it. A GitHub Pages outage gives this too.
 

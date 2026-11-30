@@ -5551,7 +5551,7 @@ jobs:
           find readback-site | sort > "$RUNNER_TEMP/site-before"
 
           r="$RUNNER_TEMP/readback"
-          for plan in 'dropped:drop' 'late:late' 'upload-fails:ok' 'opt-out:drop' 'release:drop'; do
+          for plan in 'dropped:drop' 'late:late' 'upload-fails:ok' 'opt-out:drop' 'release:drop' 'exists:ok'; do
             c=${plan%%:*}
             mkdir -p "$r/plans/$c" "$r/served/$c"
             echo "${plan#*:}" > "$r/plans/$c/plan"
@@ -5566,8 +5566,8 @@ jobs:
           { echo "PAGES_STAND_IN=$r/plans/$1"; echo "PAGES_STAND_IN_SERVE=$r/served/$1"; echo "PAGES_STAND_IN_URL=http://127.0.0.1:8473/$1/"; } >> "$GITHUB_ENV"
           SH
 
-          # The sites, and a server that takes connections and never answers,
-          # until the job ends.
+          # The sites; a server that takes connections and never answers; and
+          # one that answers 503 to everything; until the job ends.
           nohup python3 -u -m http.server 8473 --bind 127.0.0.1 --directory "$r/served" > "$r/http.log" 2>&1 &
           nohup python3 -u -c '
           import socket
@@ -5579,12 +5579,22 @@ jobs:
           while True:
               held.append(s.accept())
           ' > "$r/hang.log" 2>&1 &
+          nohup python3 -u -c '
+          import http.server
+          class Unavailable(http.server.BaseHTTPRequestHandler):
+              def do_GET(self):
+                  self.send_response(503)
+                  self.send_header("Content-Length", "0")
+                  self.end_headers()
+          http.server.HTTPServer(("127.0.0.1", 8475), Unavailable).serve_forever()
+          ' > "$r/unavailable.log" 2>&1 &
           up=false
           for _ in $(seq 50); do
-            if curl -s -o /dev/null http://127.0.0.1:8473/ && (exec 3<> /dev/tcp/127.0.0.1/8474) 2> /dev/null; then up=true; break; fi
+            if curl -s -o /dev/null http://127.0.0.1:8473/ && curl -s -o /dev/null http://127.0.0.1:8475/ \
+                && (exec 3<> /dev/tcp/127.0.0.1/8474) 2> /dev/null; then up=true; break; fi
             sleep 0.2
           done
-          [ "$up" = true ] || { cat "$r/http.log" "$r/hang.log"; echo "::error::the local servers did not start"; exit 1; }
+          [ "$up" = true ] || { cat "$r/http.log" "$r/hang.log" "$r/unavailable.log"; echo "::error::the local servers did not start"; exit 1; }
 
       - name: 'Point the stand-ins at dropped'
         run: bash .harness/point.sh dropped
@@ -5635,6 +5645,21 @@ jobs:
           asset-name: 'harness-html'
           github-token: 'harness-token'
 
+      # Last, since it leaves a directory in build-dir that the assert step
+      # checks and then removes.
+      - name: "Point the stand-ins at exists, with the marker's directory already in build-dir"
+        run: |
+          bash .harness/point.sh exists
+          marker="publish-gh-pages-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir "readback-site/$marker"
+          echo "not the action's" > "readback-site/$marker/keep.txt"
+      - name: "exists: the marker's directory is already in build-dir"
+        id: exists
+        continue-on-error: true
+        uses: ./.harness/publish-gh-pages
+        with:
+          build-dir: 'readback-site'
+
       - name: Assert each case read back as its plan says, and left build-dir as it was
         env:
           RESULTS: |
@@ -5643,6 +5668,7 @@ jobs:
             upload-fails|${{ steps.upload-fails.outcome }}|${{ steps.upload-fails.outputs.mode }}|${{ steps.upload-fails.outputs.page-url }}
             opt-out|${{ steps.opt-out.outcome }}|${{ steps.opt-out.outputs.mode }}|${{ steps.opt-out.outputs.page-url }}
             release|${{ steps.release.outcome }}|${{ steps.release.outputs.mode }}|${{ steps.release.outputs.page-url }}
+            exists|${{ steps.exists.outcome }}|${{ steps.exists.outputs.mode }}|${{ steps.exists.outputs.page-url }}
         run: |
           set -euo pipefail
           bad=0 n=0
@@ -5658,17 +5684,18 @@ jobs:
             [ -n "$c" ] || continue
             n=$((n + 1))
             case "$c" in
-              dropped|upload-fails|release) want="failure|all" ;;
+              dropped|upload-fails|release|exists) want="failure|all" ;;
               late|opt-out) want="success|all" ;;
             esac
             [ "$outcome|$mode" = "$want" ] || fail "$c: expected outcome and mode [$want], got [$outcome|$mode]"
-            if [ "$c" != upload-fails ] && [ "$url" != "http://127.0.0.1:8473/$c/" ]; then
-              fail "$c: page-url is [$url], not the stand-in's"
-            fi
+            case "$c" in
+              upload-fails|exists) [ -z "$url" ] || fail "$c: page-url is [$url], from a deploy that should not have run" ;;
+              *) [ "$url" = "http://127.0.0.1:8473/$c/" ] || fail "$c: page-url is [$url], not the stand-in's" ;;
+            esac
             dup=$(asked "$c" | cut -d' ' -f1 | sort | uniq -d)
             [ -z "$dup" ] || fail "$c: the read-back asked for [$dup] more than once"
           done <<< "$RESULTS"
-          [ "$n" -eq 5 ] || fail "expected 5 cases, read $n"
+          [ "$n" -eq 6 ] || fail "expected 6 cases, read $n"
 
           for c in dropped release; do
             got=$(asked "$c")
@@ -5705,6 +5732,14 @@ jobs:
             [ "$count" = 2 ] || fail "release: the manifest counts $count files, not the site's 2"
           fi
 
+          # exists: refused before the upload, and the directory that was
+          # there is left alone. Then it goes, for the check below.
+          [ ! -e "$r/plans/exists/uploaded" ] || fail "exists: the site was uploaded, with a marker directory the action did not make"
+          [ ! -e "$r/plans/exists/calls" ] || fail "exists: the deploy ran"
+          [ "$(cat "readback-site/$marker/keep.txt" 2> /dev/null)" = "not the action's" ] \
+            || fail "exists: the directory that was in build-dir was changed or removed"
+          rm -rf "readback-site/$marker"
+
           find readback-site | sort > "$RUNNER_TEMP/site-after"
           diff "$RUNNER_TEMP/site-before" "$RUNNER_TEMP/site-after" \
             || fail "build-dir is not as it was before the cases: a marker was left in it"
@@ -5733,16 +5768,20 @@ jobs:
           for k in 1 2 3 4 5 6; do
             echo "$body" > "$r/served/script-served/$marker/$k.txt"
             echo 'another deploy' > "$r/served/script-other/$marker/$k.txt"
+            # A directory: http.server answers 301 to <k>.txt/, then a 200
+            # listing, as a redirect to a sign-in page would end.
+            mkdir -p "$r/served/script-redirect/$marker/$k.txt"
           done
           bash_path=$(command -v bash)
-          # check CASE [VAR=VALUE...]: the script, as the action runs it; its
-          # status, log and seconds taken.
+          # check CASE [VAR=VALUE...]: the script, as the action runs it, on a
+          # tag unless told otherwise; its status, log and seconds taken.
           check() {
             local c=$1 start=$SECONDS
             shift
             set +e
             env PAGE_URL="http://127.0.0.1:8473/$c/" MARKER="$marker" TRIES=6 BODY="$body" \
-              ASSETS_CREATED='' RELEASE_TAG='' GITHUB_ACTION_PATH="$PWD/.harness/publish-gh-pages" "$@" \
+              ASSETS_CREATED='' RELEASE_TAG='' GITHUB_REF_TYPE=tag \
+              GITHUB_ACTION_PATH="$PWD/.harness/publish-gh-pages" "$@" \
               "$bash_path" "$r/check.sh" > "$r/check-$c.log" 2>&1
             echo $? > "$r/check-$c.status"
             set -e
@@ -5757,23 +5796,50 @@ jobs:
 
           check script-drop
           [ "$(status script-drop)" != 0 ] || fail "script-drop: a 404 passed the check"
-          for s in 'answered 404' 'most likely still serves an earlier deploy' 'QuantEcon/actions#379' \
-              'git commit --allow-empty' 'dispatch it on the default branch' 'which Pages can drop the same way' "verify-deploy: 'false'"; do
+          for s in "the last of 6 tries, http://127.0.0.1:8473/script-drop/$marker/6.txt, answered 404" \
+              'most likely still serves an earlier deploy' 'QuantEcon/actions#379' 'This run attached no release assets.' \
+              'git commit --allow-empty' 'and tag that' 'dispatch it on the default branch' \
+              'deploys the same tag at the same commit again, which Pages can drop the same way' "verify-deploy: 'false' turns this check off"; do
             logged script-drop "$s" || fail "script-drop: the error does not say [$s]"
           done
           if logged script-drop 'release assets are attached'; then fail "script-drop: the error names a release, with none made"; fi
 
           check script-drop-release ASSETS_CREATED=true RELEASE_TAG=publish-harness-379
           [ "$(status script-drop-release)" != 0 ] || fail "script-drop-release: a 404 passed the check"
-          logged script-drop-release 'The release assets are attached to the release of publish-harness-379' \
+          logged script-drop-release 'The release assets are attached to the release of publish-harness-379.' \
             || fail "script-drop-release: the error does not name the release"
+
+          # A run no tag triggered, such as a dispatch of restore.yml: no tag
+          # to push again.
+          check script-drop-branch GITHUB_REF_TYPE=branch
+          [ "$(status script-drop-branch)" != 0 ] || fail "script-drop-branch: a 404 passed the check"
+          for s in 'start a new run' 'dispatch the workflow again' 'publish from that' 'deploys the same commit from the same event again'; do
+            logged script-drop-branch "$s" || fail "script-drop-branch: the error does not say [$s]"
+          done
+          for s in 'and tag that' 'same tag'; do
+            if logged script-drop-branch "$s"; then fail "script-drop-branch: the error speaks of a tag: [$s]"; fi
+          done
 
           check script-other
           [ "$(status script-other)" != 0 ] || fail "script-other: another body passed the check"
-          logged script-other 'could not be read back' || fail "script-other: not the could-not-be-read error"
-          logged script-other 'a 200 whose body is not' || fail "script-other: the error does not say the body differs"
+          for s in 'could not be read back' "ended at [http://127.0.0.1:8473/script-other/$marker/6.txt]" \
+              "a 200 whose body is not this run's marker" "set verify-deploy: 'false'"; do
+            logged script-other "$s" || fail "script-other: the error does not say [$s]"
+          done
           if logged script-other 'another deploy'; then fail "script-other: the log prints the body"; fi
           if logged script-other '#379'; then fail "script-other: a site that could not be read was called a drop"; fi
+
+          check script-redirect
+          [ "$(status script-redirect)" != 0 ] || fail "script-redirect: a redirect to another page passed the check"
+          for s in 'could not be read back' "ended at [http://127.0.0.1:8473/script-redirect/$marker/6.txt/]" "a 200 whose body is not this run's marker"; do
+            logged script-redirect "$s" || fail "script-redirect: the error does not say [$s]: is the redirect followed, and where it ended named?"
+          done
+          if logged script-redirect 'Directory listing'; then fail "script-redirect: the log prints the body"; fi
+
+          check script-unavailable PAGE_URL=http://127.0.0.1:8475/script-unavailable/
+          [ "$(status script-unavailable)" != 0 ] || fail "script-unavailable: a 503 passed the check"
+          logged script-unavailable 'could not be read back' || fail "script-unavailable: not the could-not-be-read error"
+          logged script-unavailable 'HTTP status [503]' || fail "script-unavailable: the error does not give the status"
 
           check script-closed PAGE_URL=http://127.0.0.1:9/script-closed/
           [ "$(status script-closed)" != 0 ] || fail "script-closed: a closed port passed the check"
@@ -5797,12 +5863,12 @@ jobs:
           [ -z "$dup" ] || fail "script-drop: the read-back asked for [$dup] more than once"
 
           if [ "$bad" -ne 0 ]; then
-            for c in script-served script-drop script-drop-release script-other script-closed script-hangs script-no-curl script-no-url; do
+            for c in script-served script-drop script-drop-release script-drop-branch script-other script-redirect script-unavailable script-closed script-hangs script-no-curl script-no-url; do
               echo "--- $c: status $(status "$c"), $(cat "$r/check-$c.seconds") s"; show "$c"
             done
             exit 1
           fi
-          echo "✅ a 404 names #379, the recovery and the release; another body, a closed port and a silent server can't be read, by the deadline, and no body is printed; no curl and no page URL fail; a served marker passes"
+          echo "✅ a 404 names #379, the recovery for a tag or another run, and the release; another body, a redirect's end, a 503, a closed port and a silent server can't be read, by the deadline, naming where curl ended and printing no body; no curl and no page URL fail; a served marker passes"
 
   publish-release-repository:
     # #354: with release-repository and release-tag, mode release creates the

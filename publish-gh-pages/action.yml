@@ -584,15 +584,19 @@ runs:
         fi
         got="$RUNNER_TEMP/$MARKER.got" err="$RUNNER_TEMP/$MARKER.err"
         base="${PAGE_URL%/}/$MARKER"
-        n=0 status='' ended='' failed=''
+        n=0 url='' status='' ended='' failed=''
         SECONDS=0
-        while [ "$n" -lt "$TRIES" ] && [ "$SECONDS" -lt "$deadline" ]; do
+        while [ "$n" -lt "$TRIES" ]; do
+          # Read once, before the try: a --max-time of 0 is no limit.
+          left=$((deadline - SECONDS))
+          [ "$left" -ge 1 ] || break
           n=$((n + 1))
           url="$base/$n.txt"
-          left=$((deadline - SECONDS))
           rm -f "$got"
           status='' ended='' failed=''
-          if out=$(curl -sS -L --connect-timeout 10 --max-time "$((left < 20 ? left : 20))" \
+          # -q first, so that a runner's ~/.curlrc, a --fail say, cannot
+          # change what a 404 looks like here.
+          if out=$(curl -q -sS -L --connect-timeout 10 --max-time "$((left < 20 ? left : 20))" \
               -o "$got" -w '%{http_code} %{url_effective}' "$url" 2> "$err"); then
             status=${out%% *} ended=${out#* }
             if [ "$status" = 200 ] && [ "$(cat "$got")" = "$BODY" ]; then
@@ -613,8 +617,15 @@ runs:
           msg="the deploy reported success, but the site does not serve this run's marker: $tried answered 404, so the site most likely still serves an earlier deploy. GitHub Pages can drop a deploy from a tag at a commit it already serves (QuantEcon/actions#379)."
           if [ "$ASSETS_CREATED" = true ]; then
             msg="$msg The release assets are attached to the release of $RELEASE_TAG."
+          else
+            msg="$msg This run attached no release assets."
           fi
-          annotate error "$msg To publish the site, push a new commit to the default branch (git commit --allow-empty makes one) and tag that, or, where this workflow also runs on workflow_dispatch, dispatch it on the default branch. Re-running this run deploys the same tag at the same commit again, which Pages can drop the same way. verify-deploy: 'false' turns this check off"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            msg="$msg To publish the site, push a new commit to the default branch (git commit --allow-empty makes one) and tag that, or, where this workflow also runs on workflow_dispatch, dispatch it on the default branch. Re-running this run deploys the same tag at the same commit again, which Pages can drop the same way."
+          else
+            msg="$msg To publish the site, start a new run: dispatch the workflow again, where it runs on workflow_dispatch, or push a new commit to the default branch (git commit --allow-empty makes one) and publish from that. Re-running this run deploys the same commit from the same event again, which Pages can drop the same way."
+          fi
+          annotate error "$msg verify-deploy: 'false' turns this check off"
         else
           if [ -n "$failed" ]; then
             answer="no answer ($failed)"
