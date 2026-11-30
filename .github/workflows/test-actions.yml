@@ -337,8 +337,9 @@ jobs:
       # templates/ that calls one of this repository's reusable workflows must
       # grant every permission that workflow's jobs ask for: each job's own
       # permissions:, or the workflow's when the job sets none. read-all and
-      # write-all count as every scope, and GitHub matches the owner and
-      # repository in a uses: line in any case. In the gate, since a
+      # write-all count as every scope, a calling job with none takes its
+      # template's, and GitHub matches the owner and repository in a uses:
+      # line in any case. In the gate, since a
       # templates-only pull request matches IGNORED. The cases in
       # .github/fixtures/template-permissions/ run first, each with a known
       # answer, so a check that stops seeing a shortfall fails here.
@@ -349,12 +350,17 @@ jobs:
           cat > "$check" <<'PY'
           import glob, os, re, sys, yaml
           templates_dir, workflows_dir = sys.argv[1:3]
-          # Every scope a permissions: block can name, for read-all and write-all.
-          SCOPES = ['actions', 'attestations', 'checks', 'contents', 'deployments', 'discussions',
-                    'id-token', 'issues', 'models', 'packages', 'pages', 'pull-requests',
+          # Every scope a permissions: block can name, as actionlint 1.7.12
+          # lists them, for read-all and write-all.
+          SCOPES = ['actions', 'artifact-metadata', 'attestations', 'checks', 'contents', 'deployments',
+                    'discussions', 'id-token', 'issues', 'models', 'packages', 'pages', 'pull-requests',
                     'repository-projects', 'security-events', 'statuses']
           level = {'none': 0, 'read': 1, 'write': 2}
           name = {v: k for k, v in level.items()}
+
+          def esc(text):
+              """A workflow command's data, with its line breaks kept."""
+              return str(text).replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
 
           def scopes(value, where):
               """A permissions: value as {scope: level}, or None when it is not set."""
@@ -364,36 +370,56 @@ jobs:
                   return dict.fromkeys(SCOPES, level[value.split('-')[0]])
               if value == {} or value == '':
                   return {}
-              if not isinstance(value, dict) or any(v not in level for v in value.values()):
+              if not isinstance(value, dict) or any(not isinstance(v, str) or v not in level for v in value.values()):
                   raise ValueError(f'{where}: permissions: [{value}] is neither read-all, write-all nor a map of scopes to read, write or none')
               return {s: level[v] for s, v in value.items()}
+
+          def load(path):
+              """A workflow file as a mapping: an empty one is {}, anything else not a mapping is refused."""
+              with open(path) as f:
+                  doc = yaml.safe_load(f)
+              if doc is None:
+                  return {}
+              if not isinstance(doc, dict):
+                  raise ValueError(f'{path} is not a mapping')
+              return doc
 
           bad = checked = 0
           for template in sorted(glob.glob(os.path.join(templates_dir, '*.yml'))):
               try:
-                  with open(template) as f:
-                      jobs = (yaml.safe_load(f) or {}).get('jobs') or {}
-                  for job_id, job in jobs.items():
-                      m = re.match(r'quantecon/actions/(\.github/workflows/[^@/]+)@', job.get('uses', ''), re.I)
+                  doc = load(template)
+                  # A calling job with no permissions: of its own takes its
+                  # workflow's, and with neither, gets none.
+                  template_top = scopes(doc.get('permissions'), template)
+                  for job_id, job in (doc.get('jobs') or {}).items():
+                      if not isinstance(job, dict):
+                          continue
+                      m = re.match(r'quantecon/actions/(\.github/workflows/[^@/]+)@', str(job.get('uses', '')), re.I)
                       if not m:
                           continue
                       path = os.path.join(workflows_dir, os.path.basename(m.group(1)))
-                      with open(path) as f:
-                          called = yaml.safe_load(f)
+                      called = load(path)
+                      # A called job with no permissions: of its own takes its
+                      # workflow's; one with its own, even {}, replaces them.
                       top = scopes(called.get('permissions'), path)
                       asked = {}
                       for called_id, called_job in (called.get('jobs') or {}).items():
+                          if not isinstance(called_job, dict):
+                              continue
                           own = scopes(called_job.get('permissions'), f'{path}, job {called_id}')
                           for s, v in ((own if own is not None else top) or {}).items():
                               asked[s] = max(asked.get(s, 0), v)
-                      granted = scopes(job.get('permissions'), f'{template}, job {job_id}') or {}
+                      own = scopes(job.get('permissions'), f'{template}, job {job_id}')
+                      granted = (own if own is not None else template_top) or {}
                       short = [f'{s}: {name[v]}' for s, v in sorted(asked.items()) if granted.get(s, 0) < v]
                       checked += 1
                       if short:
-                          print(f'::error file={template}::job {job_id} grants less than {path} asks for, {", ".join(short)}, so every run of it would fail at startup')
+                          message = f'job {job_id} grants less than {path} asks for, {", ".join(short)}, so every run of it would fail at startup'
+                          print(f'::error file={template}::{esc(message)}')
                           bad = 1
-              except (OSError, ValueError, yaml.YAMLError) as e:
-                  print(f'::error file={template}::cannot check what {template} grants: {e}')
+              except (OSError, ValueError, AttributeError, TypeError, yaml.YAMLError) as e:
+                  message = f'cannot check what {template} grants: {e}'
+                  print(f'::error file={template}::{esc(message)}')
                   bad = 1
           if checked == 0 and not bad:
               print(f'::error::no template in {templates_dir} calls a reusable workflow of this repository, so this check checked nothing')
@@ -423,7 +449,7 @@ jobs:
               echo "✓ $name: $got"
             fi
           done < "$fx/cases.txt"
-          [ "$n" -ge 7 ] || { echo "::error::the self-test read $n cases from $fx/cases.txt, not 7 or more"; exit 1; }
+          [ "$n" -ge 13 ] || { echo "::error::the self-test read $n cases from $fx/cases.txt, not 13 or more"; exit 1; }
           [ "$bad" -eq 0 ]
 
           # The repository's own templates.
