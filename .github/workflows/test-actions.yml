@@ -5289,6 +5289,353 @@ jobs:
           [ "$bad" -eq 0 ]
           echo "✅ a deploy that failed before creating a deployment was tried again after 15 s and 60 s, one that created a deployment was not, and mode all deployed its own attempt's artifact"
 
+  publish-release-repository:
+    # #354: with release-repository and release-tag, mode release creates the
+    # tag in that repository, at the head of its default branch, and a
+    # release of it holding the three assets, named for that repository, on
+    # a run no tag triggered, with the caller's github-token. A second
+    # publish under the same tag fails at the tag and adds nothing. A release
+    # that cannot be made once its tag is: when gh has removed its draft, the
+    # step deletes the tag, and a re-run under the same tag succeeds; when a
+    # draft is left, the tag stays. Every combination the action refuses
+    # fails at its first step, before gh is called, so its mode output is
+    # empty. The other repository is a
+    # stand-in, .github/fixtures/release-create-stub/gh, put first on PATH:
+    # a pull request's run can write no other repository, so the real API is
+    # the staged canary's to prove.
+    name: 'publish-gh-pages: release-repository creates the tag and its release there, and refuses a tag already there'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: gate
+    if: needs.gate.outputs.relevant == 'true'
+    permissions:
+      contents: read
+    env:
+      GH_STUB_REPOSITORY: QuantEcon/harness-series
+      GH_STUB_BRANCH: main
+      GH_STUB_HEAD: 0123456789abcdef0123456789abcdef01234567
+      GH_STUB_TOKEN: harness-token
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Create a site, and put the stand-in gh first on PATH
+        run: |
+          mkdir -p harness-site
+          echo '<h1>harness</h1>' > harness-site/index.html
+          {
+            echo "GH_STUB_STATE=$RUNNER_TEMP/stub-state"
+            echo "GH_STUB_LOG=$RUNNER_TEMP/stub.log"
+          } >> "$GITHUB_ENV"
+          echo "$GITHUB_WORKSPACE/.github/fixtures/release-create-stub" >> "$GITHUB_PATH"
+
+      - name: 'refused: release-repository with mode upload'
+        id: other-mode
+        continue-on-error: true
+        uses: ./publish-gh-pages
+        with:
+          mode: 'upload'
+          build-dir: 'harness-site'
+          release-repository: 'QuantEcon/harness-series'
+          release-tag: 'publish-harness'
+          github-token: 'harness-token'
+
+      - name: 'refused: release-repository with mode all'
+        id: all-mode
+        continue-on-error: true
+        uses: ./publish-gh-pages
+        with:
+          build-dir: 'harness-site'
+          release-repository: 'QuantEcon/harness-series'
+          release-tag: 'publish-harness'
+          github-token: 'harness-token'
+
+      - name: 'refused: release-repository with mode deploy'
+        id: deploy-mode
+        continue-on-error: true
+        uses: ./publish-gh-pages
+        with:
+          mode: 'deploy'
+          release-repository: 'QuantEcon/harness-series'
+          release-tag: 'publish-harness'
+          github-token: 'harness-token'
+
+      - name: 'refused: release-repository without release-tag'
+        id: no-tag
+        continue-on-error: true
+        uses: ./publish-gh-pages
+        with:
+          mode: 'release'
+          build-dir: 'harness-site'
+          release-repository: 'QuantEcon/harness-series'
+          github-token: 'harness-token'
+
+      - name: 'refused: release-tag without release-repository'
+        id: no-repository
+        continue-on-error: true
+        uses: ./publish-gh-pages
+        with:
+          mode: 'release'
+          build-dir: 'harness-site'
+          release-tag: 'publish-harness'
+          github-token: 'harness-token'
+
+      - name: 'refused: a release-repository that is not owner/name'
+        id: bad-repository
+        continue-on-error: true
+        uses: ./publish-gh-pages
+        with:
+          mode: 'release'
+          build-dir: 'harness-site'
+          release-repository: 'harness-series'
+          release-tag: 'publish-harness'
+          github-token: 'harness-token'
+
+      - name: 'refused: a release-repository named ..'
+        id: dots-repository
+        continue-on-error: true
+        uses: ./publish-gh-pages
+        with:
+          mode: 'release'
+          build-dir: 'harness-site'
+          release-repository: 'QuantEcon/..'
+          release-tag: 'publish-harness'
+          github-token: 'harness-token'
+
+      - name: 'refused: an owner that starts with a dash'
+        id: dash-owner
+        continue-on-error: true
+        uses: ./publish-gh-pages
+        with:
+          mode: 'release'
+          build-dir: 'harness-site'
+          release-repository: '-x/harness-series'
+          release-tag: 'publish-harness'
+          github-token: 'harness-token'
+
+      - name: 'refused: a release-tag with a slash'
+        id: slash-tag
+        continue-on-error: true
+        uses: ./publish-gh-pages
+        with:
+          mode: 'release'
+          build-dir: 'harness-site'
+          release-repository: 'QuantEcon/harness-series'
+          release-tag: 'publish/harness'
+          github-token: 'harness-token'
+
+      - name: 'refused: a release-tag that starts with a dash'
+        id: dash-tag
+        continue-on-error: true
+        uses: ./publish-gh-pages
+        with:
+          mode: 'release'
+          build-dir: 'harness-site'
+          release-repository: 'QuantEcon/harness-series'
+          release-tag: '-publish-harness'
+          github-token: 'harness-token'
+
+      - name: "refused: a release-tag with '..'"
+        id: dots-tag
+        continue-on-error: true
+        uses: ./publish-gh-pages
+        with:
+          mode: 'release'
+          build-dir: 'harness-site'
+          release-repository: 'QuantEcon/harness-series'
+          release-tag: 'publish..harness'
+          github-token: 'harness-token'
+
+      - name: 'refused: a release-tag ending in .lock'
+        id: lock-tag
+        continue-on-error: true
+        uses: ./publish-gh-pages
+        with:
+          mode: 'release'
+          build-dir: 'harness-site'
+          release-repository: 'QuantEcon/harness-series'
+          release-tag: 'publish-harness.lock'
+          github-token: 'harness-token'
+
+      - name: 'refused: release-repository with no github-token'
+        id: no-token
+        continue-on-error: true
+        uses: ./publish-gh-pages
+        with:
+          mode: 'release'
+          build-dir: 'harness-site'
+          release-repository: 'QuantEcon/harness-series'
+          release-tag: 'publish-harness'
+
+      - name: Count the stand-in's calls so far
+        id: before
+        run: |
+          calls=0
+          if [ -f "$GH_STUB_LOG" ]; then calls=$(wc -l < "$GH_STUB_LOG"); fi
+          echo "calls=$calls" >> "$GITHUB_OUTPUT"
+
+      - name: 'mode release into release-repository'
+        id: release
+        continue-on-error: true
+        uses: ./publish-gh-pages
+        with:
+          mode: 'release'
+          build-dir: 'harness-site'
+          release-repository: 'QuantEcon/harness-series'
+          release-tag: 'publish-harness'
+          github-token: 'harness-token'
+
+      - name: 'refused at the tag: the same release-tag again'
+        id: tag-there
+        continue-on-error: true
+        uses: ./publish-gh-pages
+        with:
+          mode: 'release'
+          build-dir: 'harness-site'
+          release-repository: 'QuantEcon/harness-series'
+          release-tag: 'publish-harness'
+          github-token: 'harness-token'
+
+      - name: 'the release fails once its tag is made, and gh removes its draft'
+        id: retry-fail
+        continue-on-error: true
+        env:
+          GH_STUB_FAIL_RELEASE: publish-retry
+        uses: ./publish-gh-pages
+        with:
+          mode: 'release'
+          build-dir: 'harness-site'
+          release-repository: 'QuantEcon/harness-series'
+          release-tag: 'publish-retry'
+          github-token: 'harness-token'
+
+      - name: 'a re-run under the same tag'
+        id: retry-ok
+        continue-on-error: true
+        uses: ./publish-gh-pages
+        with:
+          mode: 'release'
+          build-dir: 'harness-site'
+          release-repository: 'QuantEcon/harness-series'
+          release-tag: 'publish-retry'
+          github-token: 'harness-token'
+
+      - name: "the release fails, and so does gh's cleanup of its draft"
+        id: stuck
+        continue-on-error: true
+        env:
+          GH_STUB_FAIL_CLEANUP: publish-stuck
+        uses: ./publish-gh-pages
+        with:
+          mode: 'release'
+          build-dir: 'harness-site'
+          release-repository: 'QuantEcon/harness-series'
+          release-tag: 'publish-stuck'
+          github-token: 'harness-token'
+
+      - name: Assert the tag and its release are there, once, and refused ones did nothing
+        env:
+          CALLS_BEFORE: ${{ steps.before.outputs.calls }}
+          RESULTS: |
+            refused|other-mode|${{ steps.other-mode.outcome }}|${{ steps.other-mode.outputs.mode }}
+            refused|all-mode|${{ steps.all-mode.outcome }}|${{ steps.all-mode.outputs.mode }}
+            refused|deploy-mode|${{ steps.deploy-mode.outcome }}|${{ steps.deploy-mode.outputs.mode }}
+            refused|dash-owner|${{ steps.dash-owner.outcome }}|${{ steps.dash-owner.outputs.mode }}
+            refused|dots-tag|${{ steps.dots-tag.outcome }}|${{ steps.dots-tag.outputs.mode }}
+            refused|lock-tag|${{ steps.lock-tag.outcome }}|${{ steps.lock-tag.outputs.mode }}
+            refused|no-tag|${{ steps.no-tag.outcome }}|${{ steps.no-tag.outputs.mode }}
+            refused|no-repository|${{ steps.no-repository.outcome }}|${{ steps.no-repository.outputs.mode }}
+            refused|bad-repository|${{ steps.bad-repository.outcome }}|${{ steps.bad-repository.outputs.mode }}
+            refused|dots-repository|${{ steps.dots-repository.outcome }}|${{ steps.dots-repository.outputs.mode }}
+            refused|slash-tag|${{ steps.slash-tag.outcome }}|${{ steps.slash-tag.outputs.mode }}
+            refused|dash-tag|${{ steps.dash-tag.outcome }}|${{ steps.dash-tag.outputs.mode }}
+            refused|no-token|${{ steps.no-token.outcome }}|${{ steps.no-token.outputs.mode }}
+            release|release|${{ steps.release.outcome }}|${{ steps.release.outputs.mode }}
+            tag-there|tag-there|${{ steps.tag-there.outcome }}|${{ steps.tag-there.outputs.mode }}
+            failed|retry-fail|${{ steps.retry-fail.outcome }}|${{ steps.retry-fail.outputs.mode }}
+            release|retry-ok|${{ steps.retry-ok.outcome }}|${{ steps.retry-ok.outputs.mode }}
+            failed|stuck|${{ steps.stuck.outcome }}|${{ steps.stuck.outputs.mode }}
+        run: |
+          set -euo pipefail
+          bad=0 n=0
+          fail() { echo "::error::$*"; bad=1; }
+          while IFS='|' read -r want id outcome mode; do
+            [ -n "$want" ] || continue
+            n=$((n + 1))
+            case "$want" in
+              refused) expect="failure|" ;;
+              release) expect="success|release" ;;
+              tag-there|failed) expect="failure|release" ;;
+            esac
+            if [ "$outcome|$mode" != "$expect" ]; then
+              fail "$id: expected outcome and mode [$expect], got [$outcome|$mode]"
+            else
+              echo "✓ $id: outcome=$outcome mode=${mode:-(refused before anything ran)}"
+            fi
+          done <<< "$RESULTS"
+          [ "$n" -eq 18 ] || fail "expected 18 cases, read $n"
+
+          touch "$GH_STUB_LOG"
+          [ ! -e "$GH_STUB_LOG.misuse" ] || fail "the action called the stand-in gh in a way it should not, or with a token other than github-token"
+          [ "$CALLS_BEFORE" -eq 0 ] || fail "the refused combinations called gh $CALLS_BEFORE time(s) before failing"
+
+          # The tag, at the head of the default branch.
+          tag=$(cat "$GH_STUB_STATE/tags/publish-harness" 2>/dev/null || true)
+          [ "$tag" = "$GH_STUB_HEAD" ] || fail "the tag publish-harness is at [$tag], not at the default branch's head, $GH_STUB_HEAD"
+
+          # Its release: the three assets, named for the other repository,
+          # the manifest naming this run's commit and repository.
+          rel="$GH_STUB_STATE/releases/publish-harness"
+          got=$(cd "$rel" 2>/dev/null && printf '%s\n' * | LC_ALL=C sort | paste -sd' ' - || true)
+          want="harness-series-html-checksum.txt harness-series-html-manifest.json harness-series-html-publish-harness.tar.gz"
+          [ "$got" = "$want" ] || fail "the release holds [$got], not [$want]"
+          if [ "$got" = "$want" ]; then
+            ( cd "$rel" && sha256sum --check --strict harness-series-html-checksum.txt ) \
+              || fail "the release's checksum does not verify"
+            tar -tzf "$rel/harness-series-html-publish-harness.tar.gz" | grep -qx './index.html' \
+              || fail "the release's archive holds no ./index.html"
+            jq -e --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
+                  .name == "harness-series-html" and .tag == "publish-harness"
+                  and .commit == $sha and .repository == $repo
+                ' "$rel/harness-series-html-manifest.json" > /dev/null \
+              || { fail "the manifest does not give the assets' name, the tag, and this run's commit and repository"; cat "$rel/harness-series-html-manifest.json"; }
+          fi
+          [ "$(cat "$rel.title" 2>/dev/null || true)" = publish-harness ] || fail "the release's title is not its tag"
+          grep -qF "$GITHUB_REPOSITORY at $GITHUB_SHA" "$rel.notes" 2>/dev/null \
+            || fail "the release's notes do not name the commit the site was built from"
+
+          # A release that failed once its tag was made: with gh's draft gone,
+          # the tag was deleted and the re-run made both again; with a draft
+          # left, the tag stays.
+          tag=$(cat "$GH_STUB_STATE/tags/publish-retry" 2>/dev/null || true)
+          [ "$tag" = "$GH_STUB_HEAD" ] || fail "after the re-run, the tag publish-retry is at [$tag], not $GH_STUB_HEAD"
+          got=$(cd "$GH_STUB_STATE/releases/publish-retry" 2>/dev/null && printf '%s\n' * | LC_ALL=C sort | paste -sd' ' - || true)
+          want="harness-series-html-checksum.txt harness-series-html-manifest.json harness-series-html-publish-retry.tar.gz"
+          [ "$got" = "$want" ] || fail "after the re-run, the release of publish-retry holds [$got], not [$want]"
+          [ -e "$GH_STUB_STATE/tags/publish-stuck" ] || fail "the tag publish-stuck was deleted, though a draft of its release was left"
+          [ -e "$GH_STUB_STATE/releases/publish-stuck/.draft" ] || fail "the stand-in left no draft for publish-stuck"
+
+          # The calls: a tag request each for release, tag-there, retry-fail,
+          # retry-ok and stuck; a release create for all but tag-there; a
+          # listing for each failed release; one deletion, retry-fail's.
+          count() { grep -c -- "$1" "$GH_STUB_LOG" || true; }
+          posts=$(count '^api -X POST ')
+          creates=$(count '^release create ')
+          lists=$(count '^api --paginate ')
+          deletes=$(count '^api -X DELETE ')
+          [ "$posts" -eq 5 ] || fail "the tag was requested $posts time(s), not 5"
+          [ "$creates" -eq 4 ] || fail "gh release create ran $creates time(s), not 4"
+          [ "$lists" -eq 2 ] || fail "the releases were listed $lists time(s), not twice"
+          [ "$deletes" -eq 1 ] || fail "a tag was deleted $deletes time(s), not once"
+
+          if [ "$bad" -ne 0 ]; then
+            echo "The stand-in's calls:"
+            cat "$GH_STUB_LOG"
+            exit 1
+          fi
+          echo "✅ release-repository made the tag at the default branch's head and one release with the three assets, a second publish stopped at the tag, a failed release's tag was deleted when no draft was left and kept when one was, a re-run under the same tag succeeded, and every refused combination failed before gh ran"
+
   # ==========================================================================
   # restore-gh-pages — a release's site, restored for publish-gh-pages (#27)
   # ==========================================================================
@@ -7039,6 +7386,7 @@ jobs:
       - publish-release-packaging
       - publish-modes
       - publish-deploy-retry
+      - publish-release-repository
       - restore-round-trip
       - restore-refuses
       - preview-cli-install
