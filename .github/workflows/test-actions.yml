@@ -5297,7 +5297,8 @@ jobs:
     # publish under the same tag fails at the tag and adds nothing. A release
     # that cannot be made once its tag is: when gh has removed its draft, the
     # step deletes the tag, and a re-run under the same tag succeeds; when a
-    # draft is left, the tag stays. Every combination the action refuses
+    # draft is left, or the releases cannot be listed, or the deletion fails,
+    # the tag stays. Every combination the action refuses
     # fails at its first step, before gh is called, so its mode output is
     # empty. The other repository is a
     # stand-in, .github/fixtures/release-create-stub/gh, put first on PATH:
@@ -5534,6 +5535,34 @@ jobs:
           release-tag: 'publish-stuck'
           github-token: 'harness-token'
 
+      - name: "the release fails, and so does the listing of releases"
+        id: list-fail
+        continue-on-error: true
+        env:
+          GH_STUB_FAIL_RELEASE: publish-listfail
+          GH_STUB_FAIL_LIST: 'yes'
+        uses: ./publish-gh-pages
+        with:
+          mode: 'release'
+          build-dir: 'harness-site'
+          release-repository: 'QuantEcon/harness-series'
+          release-tag: 'publish-listfail'
+          github-token: 'harness-token'
+
+      - name: "the release fails, and so does the tag's deletion"
+        id: delete-fail
+        continue-on-error: true
+        env:
+          GH_STUB_FAIL_RELEASE: publish-deletefail
+          GH_STUB_FAIL_DELETE: 'yes'
+        uses: ./publish-gh-pages
+        with:
+          mode: 'release'
+          build-dir: 'harness-site'
+          release-repository: 'QuantEcon/harness-series'
+          release-tag: 'publish-deletefail'
+          github-token: 'harness-token'
+
       - name: Assert the tag and its release are there, once, and refused ones did nothing
         env:
           CALLS_BEFORE: ${{ steps.before.outputs.calls }}
@@ -5556,6 +5585,8 @@ jobs:
             failed|retry-fail|${{ steps.retry-fail.outcome }}|${{ steps.retry-fail.outputs.mode }}
             release|retry-ok|${{ steps.retry-ok.outcome }}|${{ steps.retry-ok.outputs.mode }}
             failed|stuck|${{ steps.stuck.outcome }}|${{ steps.stuck.outputs.mode }}
+            failed|list-fail|${{ steps.list-fail.outcome }}|${{ steps.list-fail.outputs.mode }}
+            failed|delete-fail|${{ steps.delete-fail.outcome }}|${{ steps.delete-fail.outputs.mode }}
         run: |
           set -euo pipefail
           bad=0 n=0
@@ -5574,7 +5605,7 @@ jobs:
               echo "✓ $id: outcome=$outcome mode=${mode:-(refused before anything ran)}"
             fi
           done <<< "$RESULTS"
-          [ "$n" -eq 18 ] || fail "expected 18 cases, read $n"
+          [ "$n" -eq 20 ] || fail "expected 20 cases, read $n"
 
           touch "$GH_STUB_LOG"
           [ ! -e "$GH_STUB_LOG.misuse" ] || fail "the action called the stand-in gh in a way it should not, or with a token other than github-token"
@@ -5615,26 +5646,31 @@ jobs:
           [ "$got" = "$want" ] || fail "after the re-run, the release of publish-retry holds [$got], not [$want]"
           [ -e "$GH_STUB_STATE/tags/publish-stuck" ] || fail "the tag publish-stuck was deleted, though a draft of its release was left"
           [ -e "$GH_STUB_STATE/releases/publish-stuck/.draft" ] || fail "the stand-in left no draft for publish-stuck"
+          for t in publish-listfail publish-deletefail; do
+            [ -e "$GH_STUB_STATE/tags/$t" ] || fail "the tag $t was deleted, or never made, though the step could not tell or could not delete it"
+            [ ! -e "$GH_STUB_STATE/releases/$t" ] || fail "a release of $t is there, though the stand-in's release create failed"
+          done
 
           # The calls: a tag request each for release, tag-there, retry-fail,
-          # retry-ok and stuck; a release create for all but tag-there; a
-          # listing for each failed release; one deletion, retry-fail's.
+          # retry-ok, stuck, list-fail and delete-fail; a release create for
+          # all but tag-there; a listing for each failed release; a deletion
+          # tried for retry-fail and delete-fail, and none for list-fail.
           count() { grep -c -- "$1" "$GH_STUB_LOG" || true; }
           posts=$(count '^api -X POST ')
           creates=$(count '^release create ')
           lists=$(count '^api --paginate ')
           deletes=$(count '^api -X DELETE ')
-          [ "$posts" -eq 5 ] || fail "the tag was requested $posts time(s), not 5"
-          [ "$creates" -eq 4 ] || fail "gh release create ran $creates time(s), not 4"
-          [ "$lists" -eq 2 ] || fail "the releases were listed $lists time(s), not twice"
-          [ "$deletes" -eq 1 ] || fail "a tag was deleted $deletes time(s), not once"
+          [ "$posts" -eq 7 ] || fail "the tag was requested $posts time(s), not 7"
+          [ "$creates" -eq 6 ] || fail "gh release create ran $creates time(s), not 6"
+          [ "$lists" -eq 4 ] || fail "the releases were listed $lists time(s), not 4"
+          [ "$deletes" -eq 2 ] || fail "a tag's deletion was tried $deletes time(s), not twice"
 
           if [ "$bad" -ne 0 ]; then
             echo "The stand-in's calls:"
             cat "$GH_STUB_LOG"
             exit 1
           fi
-          echo "✅ release-repository made the tag at the default branch's head and one release with the three assets, a second publish stopped at the tag, a failed release's tag was deleted when no draft was left and kept when one was, a re-run under the same tag succeeded, and every refused combination failed before gh ran"
+          echo "✅ release-repository made the tag at the default branch's head and one release with the three assets, a second publish stopped at the tag, a failed release's tag was deleted when no draft was left and kept when one was, or when the list or the deletion failed, a re-run under the same tag succeeded, and every refused combination failed before gh ran"
 
   # ==========================================================================
   # restore-gh-pages — a release's site, restored for publish-gh-pages (#27)
