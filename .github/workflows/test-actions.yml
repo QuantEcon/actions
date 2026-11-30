@@ -5538,10 +5538,12 @@ jobs:
                          if j.get('uses', '').startswith('quantecon/actions/.github/workflows/deploy-release.yml@')]
           assert len(callers) == 1, f'{template_path} has {len(callers)} jobs calling deploy-release'
           granted = callers[0].get('permissions') or {}
-          short = [f'{s}: {v}' for s, v in sorted(asked.items()) if level[granted.get(s, 'none')] < v]
+          name = {v: k for k, v in level.items()}
+          short = [f'{s}: {name[v]}' for s, v in sorted(asked.items()) if level[granted.get(s, 'none')] < v]
           if short:
-              sys.exit(f'{template_path} grants less than deploy-release asks for: {short}, so every run of it would fail at startup')
-          print('the template grants', dict(granted), 'which covers', {s: v for s, v in asked.items()})
+              print(f'::error::{template_path} grants less than deploy-release asks for, {", ".join(short)}, so every run of it would fail at startup')
+              sys.exit(1)
+          print(f'{template_path} grants {dict(granted)}, which covers what the jobs ask for, {dict((s, name[v]) for s, v in asked.items())}')
           PY
           ls "$RUNNER_TEMP/dr"
 
