@@ -13,9 +13,11 @@
 #       tags/<tag> holds the SHA; a tag already there is refused, as the
 #       API refuses it with 422 "Reference already exists"
 #   gh api -X DELETE repos/<repo>/git/refs/tags/<tag>
-#       removes tags/<tag>; a tag not there is refused with 422
+#       removes tags/<tag>; a tag not there is refused with 422, and with
+#       $GH_STUB_FAIL_DELETE set, every deletion fails with 502
 #   gh api --paginate repos/<repo>/releases?per_page=100 --jq .[].tag_name
-#       one line for each release, draft or published
+#       one line for each release, draft or published; with
+#       $GH_STUB_FAIL_LIST set, the listing fails with 502
 #   gh release create <tag> --repo <repo> --verify-tag --title <title>
 #       --notes <notes> <file>...
 #       releases/<tag>/ holds the files, with title and notes beside them in
@@ -23,7 +25,10 @@
 #       $GH_STUB_FAIL_RELEASE, the upload fails and, as gh does, the draft
 #       is deleted, so nothing is left; for the tag in $GH_STUB_FAIL_CLEANUP,
 #       the upload fails and so does that cleanup, leaving the draft,
-#       releases/<tag>/ with a file named .draft.
+#       releases/<tag>/ with a file named .draft. A release create for a tag
+#       that has any release here, a draft included, is refused: real gh
+#       refuses only when a published one exists, and creates a second
+#       release beside a draft. No case of the harness reaches that.
 #
 # Each call is appended to $GH_STUB_LOG. A call this stand-in does not
 # expect, another repository, or a GH_TOKEN other than $GH_STUB_TOKEN, the
@@ -70,12 +75,20 @@ case "${1:-}" in
       printf '{"ref":"refs/tags/%s"}\n' "$tag"
     elif [ "$#" -eq 3 ] && [ "$1 $2" = "-X DELETE" ] && [[ "$3" == "repos/$repo/git/refs/tags/"* ]]; then
       tag=${3#"repos/$repo/git/refs/tags/"}
+      if [ -n "${GH_STUB_FAIL_DELETE:-}" ]; then
+        echo "gh: Bad Gateway (HTTP 502)" >&2
+        exit 1
+      fi
       if [ ! -e "$GH_STUB_STATE/tags/$tag" ]; then
         echo "gh: Reference does not exist (HTTP 422)" >&2
         exit 1
       fi
       rm "$GH_STUB_STATE/tags/$tag"
     elif [ "$#" -eq 4 ] && [ "$1 $2" = "--paginate repos/$repo/releases?per_page=100" ] && [ "$3 $4" = "--jq .[].tag_name" ]; then
+      if [ -n "${GH_STUB_FAIL_LIST:-}" ]; then
+        echo "gh: Bad Gateway (HTTP 502)" >&2
+        exit 1
+      fi
       for dir in "$GH_STUB_STATE"/releases/*/; do
         [ -d "$dir" ] && basename "$dir"
       done

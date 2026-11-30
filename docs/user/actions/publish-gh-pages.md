@@ -29,7 +29,7 @@ Use it to publish a public site, after [`build-lectures`](build-lectures.md), as
 - **Runner.** Any. A `deploy` or `release` job needs no container, and no GPU where the build needs one. With `release-repository`, the runner needs [gh](https://cli.github.com/) on its `PATH`, as GitHub's hosted runners have it.
 - **Node.** None.
 - **Permissions.** As the table above gives them for each `mode`. With `mode: all`, the job needs `pages: write` and `id-token: write` for the deploy, and `contents: read` for `actions/checkout`, or `contents: write` with `create-release-assets: 'true'`, for the release.
-- **Secrets.** None. The deploy authenticates with the job's own token and its OIDC token, and the release upload with the `github-token` you pass, which can be the job's own `GITHUB_TOKEN`. With `release-repository`, `github-token` must be able to write that repository's contents, which the job's own token cannot: a GitHub App's installation token for it, say, which needs the App's ID and private key as secrets.
+- **Secrets.** None. The deploy authenticates with the job's own token and its OIDC token, and the release upload with the `github-token` you pass, which can be the job's own `GITHUB_TOKEN`. With `release-repository`, `github-token` must be able to write that repository's contents, which the job's own token cannot: a GitHub App's installation token for it, say, which needs the App's client ID and private key as secrets.
 - **Files in your repository.** None beyond the built site.
 - **Repository settings.**
   - Under **Settings**, **Pages**, set **Source** to **GitHub Actions**, not **Deploy from a branch**.
