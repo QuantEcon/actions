@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-11-30
+
 ### Added
 - **`publish-gh-pages`: `release-repository` and `release-tag`**, for `mode: release`: attach the
   site to a new release in another repository, for a lecture series whose site is built elsewhere
