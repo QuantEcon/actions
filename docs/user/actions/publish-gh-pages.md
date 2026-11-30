@@ -48,8 +48,8 @@ Use it to publish a public site, after [`build-lectures`](build-lectures.md), as
 | `cname` | no | `''` | A domain to write into `build-dir` as a `CNAME` file, which also lands in the release archive. It does not set the site's custom domain, and a warning says so: a GitHub Actions Pages deploy ignores `CNAME` files, so set the domain under Settings, Pages. Empty, the default, writes no file. `mode: deploy` fails if it is given. |
 | `create-release-assets` | no | `false` | `'true'` also attaches the site to the GitHub release of the tag the run was triggered by, creating the release if there is none: an archive, its SHA-256 checksum and a manifest. It needs `github-token`, and a run triggered by a tag: any other run skips it, with a warning. `'false'`, the default, attaches nothing. It applies to `mode: all`; `mode: release` always makes them. |
 | `asset-name` | no | `''` | With `create-release-assets: 'true'` or `mode: release`: the start of each asset's file name. Empty, the default, uses the name of the repository that gets the release followed by `-html`, as in `<repository>-html`: this repository's, or `release-repository`'s when that is given. Only letters, digits, `.`, `_` and `-`: any other character fails the job before anything runs, in every mode, since a name with a backslash, say, would give a checksum file that `sha256sum --check` cannot read. |
-| `release-repository` | no | `''` | With `mode: release`: another repository, as `owner/name`, to attach the site to, such as the repository of a lecture series whose site is built elsewhere. The action creates `release-tag` there at the head of its default branch, and a release of that tag with the three assets, and fails if the tag already exists there. The run need not be triggered by a tag. It needs `release-tag`, and a `github-token` that can write that repository's contents. Empty, the default, attaches the site to this repository's release of the tag the run was triggered by. Any other `mode` fails if it is given. |
-| `release-tag` | no | `''` | With `release-repository`: the tag to create there, such as `publish-2026-11-27`. Letters, digits, `.`, `_` and `-`, starting with a letter or a digit, as `restore-gh-pages` reads a tag; any other value fails the job before anything runs. Give both inputs or neither: either one alone fails, as does either with a `mode` other than `release`. |
+| `release-repository` | no | `''` | With `mode: release`: another repository, as `owner/name`, to attach the site to, such as the repository of a lecture series whose site is built elsewhere. The action creates `release-tag` there at the head of its default branch, and a release of that tag with the three assets, and fails if the tag already exists there. The run need not be triggered by a tag. Creating the tag is a push to that repository, so it starts any workflow there that runs on the push of such a tag. It needs `release-tag`, and a `github-token` that can write that repository's contents. Empty, the default, attaches the site to this repository's release of the tag the run was triggered by. Any other `mode` fails if it is given. |
+| `release-tag` | no | `''` | With `release-repository`: the tag to create there, such as `publish-2026-11-27`. Letters, digits, `.`, `_` and `-`, starting with a letter or a digit, as `restore-gh-pages` reads a tag, with no `..` and not ending in `.` or `.lock`, which git refuses; any other value fails the job before anything runs. Give both inputs or neither: either one alone fails, as does either with a `mode` other than `release`. |
 | `github-token` | no | `''` | With `create-release-assets: 'true'` or `mode: release`: a token that can write the releases of the repository that gets them, such as `secrets.GITHUB_TOKEN` in a job with `contents: write`. On a run triggered by a tag, the job fails if it is empty. With `release-repository`, it must be able to write that repository's contents, which the job's own `GITHUB_TOKEN` cannot, and the job fails before anything runs if it is empty. The Pages deploy does not use it. |
 
 <!-- END GENERATED -->
@@ -189,10 +189,10 @@ release:
   permissions:
     contents: read
   steps:
-    - uses: actions/create-github-app-token@v2
+    - uses: actions/create-github-app-token@v3
       id: app
       with:
-        app-id: ${{ secrets.APP_ID }}
+        client-id: ${{ secrets.APP_CLIENT_ID }}
         private-key: ${{ secrets.APP_PRIVATE_KEY }}
         owner: QuantEcon
         repositories: lecture-dp
@@ -210,7 +210,9 @@ release:
         github-token: ${{ steps.app.outputs.token }}
 ```
 
-The action creates `release-tag` in `release-repository`, at the head of its default branch, and a release of it with the three assets, named for that repository (`lecture-dp-html-<tag>.tar.gz` and so on), so that [`restore-gh-pages`](restore-gh-pages.md) finds them there as it finds a series' own. The release is published only once its assets are attached, so a workflow there that runs on a published release finds the site. The run need not be triggered by a tag, and the tag must be new there: the action fails if it exists, and never moves a tag or adds to another publish's release. So the caller chooses a tag that is not yet taken, such as `publish-2026-11-27`, then `publish-2026-11-27b` for a second publish that day. The manifest's `commit` and `repository` are the run's, the source the site was built from, not the repository that holds the release.
+The action creates `release-tag` in `release-repository`, at the head of its default branch, and a release of it with the three assets, named for that repository (`lecture-dp-html-<tag>.tar.gz` and so on), so that [`restore-gh-pages`](restore-gh-pages.md) finds them there as it finds a series' own. The release is published only once its assets are attached, so a workflow there that runs on a published release finds the site. The run need not be triggered by a tag, and the tag must be new there: the action fails if it exists, and never moves a tag or adds to another publish's release. So the caller chooses a tag that is not yet taken, such as `publish-2026-11-27`, then `publish-2026-11-27b` for a second publish that day. If the release cannot be made once the tag is, the action deletes the tag again, so a re-run of the job can take the same tag. The manifest's `commit` and `repository` are the run's, the source the site was built from, not the repository that holds the release.
+
+**Creating the tag is a push to that repository**, and a token other than its own `GITHUB_TOKEN` starts the workflows there that run on such a push. A lecture series' own `publish.yml` runs on the push of a `publish*` tag: left enabled, it would build the repository's frozen source and deploy it over the release's site. Disable every such workflow there before the first release, as [`deploy-release`](../workflows/deploy-release.md#when-to-use-it) says.
 
 ### In the templates
 
@@ -218,7 +220,7 @@ The action creates `release-tag` in `release-repository`, at the head of its def
 
 ## Behaviour
 
-1. **Inputs.** Before anything else, the action checks that `mode` is `all`, `upload`, `deploy` or `release`; that `build-dir` is given in every mode but `deploy`, and that `deploy` is given neither `build-dir` nor `cname`; that `create-release-assets: 'true'` does not come with `upload` or `deploy`, whose jobs should not hold `contents: write`; that `asset-name`, if given, holds only letters, digits, `.`, `_` and `-`; and that `release-repository` and `release-tag` come together, with `mode: release` alone, as an `owner/name` and a tag `restore-gh-pages` can read, with a `github-token`. Any of these fails the job with nothing uploaded, deployed or released, and leaves the `mode` output empty.
+1. **Inputs.** Before anything else, the action checks that `mode` is `all`, `upload`, `deploy` or `release`; that `build-dir` is given in every mode but `deploy`, and that `deploy` is given neither `build-dir` nor `cname`; that `create-release-assets: 'true'` does not come with `upload` or `deploy`, whose jobs should not hold `contents: write`; that `asset-name`, if given, holds only letters, digits, `.`, `_` and `-`; and that `release-repository` and `release-tag` come together, with `mode: release` alone, as an `owner/name` and a tag that git and `restore-gh-pages` accept, with a `github-token`. Any of these fails the job with nothing uploaded, deployed or released, and leaves the `mode` output empty.
 2. **Checks**, in every mode but `deploy`. `build-dir` must exist. The action prints how many files it holds and its size.
 3. **`cname`**, in every mode but `deploy`. When set, the domain is written to `<build-dir>/CNAME`, with a warning that the deploy ignores it.
 4. **The upload**, with `all` or `upload`. upload-pages-artifact packs `build-dir` as an artifact of the run. It leaves out files and directories whose names start with a dot, as it always has. With `upload` the artifact is named `github-pages`, the name a later job's `deploy` looks for. With `all` it is named for the run attempt, as in `github-pages-1`, so that a re-run of the job deploys its own upload: deploy-pages refuses a name that two uploads in the run share.
@@ -231,7 +233,7 @@ The action creates `release-tag` in `release-repository`, at the head of its def
    - With `github-token` empty, the job fails.
    - Otherwise the action writes the three files in [Release assets](#release-assets), and uploads them with [action-gh-release](https://github.com/softprops/action-gh-release) to the tag's release. If the tag has no release, it creates one, named after the tag.
    - A tag whose name contains `/` fails here, after the site is live: the tag is part of the archive's file name, and the slash makes it a path that does not exist.
-   - With `release-repository`, none of the above applies: the tag is `release-tag`, on any run. The action reads that repository's default branch and its head, creates `release-tag` there at that commit, and fails if the tag exists. Then it creates the tag's release with [gh](https://cli.github.com/), which makes it a draft, attaches the three files, and publishes it. If the release cannot be made once the tag is, the tag stays, and the next publish takes the next tag.
+   - With `release-repository`, none of the above applies: the tag is `release-tag`, on any run. The action reads that repository's default branch and its head, creates `release-tag` there at that commit, and fails if the tag exists. Then it creates the tag's release with [gh](https://cli.github.com/), which makes it a draft, attaches the three files, and publishes it. If that fails, gh deletes its draft, and the action deletes the tag it made, so the repository is left as it was and a re-run can take the same tag. It keeps the tag when a release of it is still there, as a draft gh could not remove, or when it cannot list the releases to tell.
 7. **Summary.** A "Deployment Summary" log group gives the page URL after a deploy, or says the site was uploaded for a later deploy, and gives the `CNAME` domain if any, and the release's URL if assets were uploaded, in this repository or in `release-repository`.
 
 The site is live before the release assets are made, with `mode: all` or a release job that `needs:` the deploy job, so a failure in making or uploading them leaves the new site published.
@@ -339,9 +341,17 @@ A repository that publishes by pushing to a branch, with peaceiris/actions-gh-pa
 
 **`release-repository is …, and github-token is empty`.** Pass a token that can write that repository's contents. The job's own `GITHUB_TOKEN` cannot write another repository.
 
+**`release-tag […] is not a name git allows for a tag`.** Drop the `..`, or the `.` or `.lock` at the end.
+
+**`release-repository needs gh, the GitHub CLI, on the runner's PATH`.** Run the release job on a GitHub-hosted runner, which has gh, or install gh in the container the job runs in.
+
 **`could not create the tag … in …`.** If gh's message above it says `Reference already exists`, a publish has taken that tag: publish again under the next free tag, such as `publish-2026-11-27b`. A 403 or 404 means the token cannot write that repository's contents, or the name is wrong.
 
-**`the tag … is in …, but its release could not be made`.** The tag was created and the release was not, so the tag stays: publish again under the next free tag.
+**`the release of … could not be made in …. The tag … is deleted again`.** gh's message above it says why, often a transient upload error. The repository is as it was: re-run the job.
+
+**`the release of … could not be made in …, and a release of … is still there`.** gh could not remove its draft, so the tag stays. Delete the draft and the tag in that repository, under **Releases** and **Tags**, then re-run, or publish under the next free tag.
+
+**`… and its releases could not be listed`, or `… and deleting the tag … failed`.** The tag stays there. Delete it with `gh api -X DELETE repos/<owner>/<name>/git/refs/tags/<tag>`, with a token that can write that repository's contents, or publish under the next free tag.
 
 **The release upload fails with `Resource not accessible by integration`, or a 403.** The job lacks `contents: write`.
 

@@ -1,9 +1,10 @@
 name: 'Publish to GitHub Pages'
 description: >-
   Publishes a built site to GitHub Pages with GitHub's own Pages deploy, so no gh-pages branch is
-  needed. On a tag it can also attach the site to the release, as an archive with its checksum and
-  a manifest, or attach it to a new release in another repository. The upload, the deploy and the
-  release assets can each run in a job of their own.
+  needed. It can also attach the site to a release, as an archive with its checksum and a
+  manifest: the release of the tag the run was triggered by, or a new release it creates in
+  another repository. The upload, the deploy and the release assets can each run in a job of their
+  own.
 author: 'QuantEcon'
 
 # Each description below is copied verbatim into the user manual
@@ -64,7 +65,9 @@ inputs:
       the repository of a lecture series whose site is built elsewhere. The action creates
       `release-tag` there at the head of its default branch, and a release of that tag with the
       three assets, and fails if the tag already exists there. The run need not be triggered by a
-      tag. It needs `release-tag`, and a `github-token` that can write that repository's contents.
+      tag. Creating the tag is a push to that repository, so it starts any workflow there that runs
+      on the push of such a tag. It needs `release-tag`, and a `github-token` that can write that
+      repository's contents.
       Empty, the default, attaches the site to this repository's release of the tag the run was
       triggered by. Any other `mode` fails if it is given.
     required: false
@@ -73,8 +76,9 @@ inputs:
     description: >-
       With `release-repository`: the tag to create there, such as `publish-2026-11-27`. Letters,
       digits, `.`, `_` and `-`, starting with a letter or a digit, as `restore-gh-pages` reads a
-      tag; any other value fails the job before anything runs. Give both inputs or neither: either
-      one alone fails, as does either with a `mode` other than `release`.
+      tag, with no `..` and not ending in `.` or `.lock`, which git refuses; any other value fails
+      the job before anything runs. Give both inputs or neither: either one alone fails, as does
+      either with a `mode` other than `release`.
     required: false
     default: ''
   github-token:
@@ -168,15 +172,20 @@ runs:
             echo "::error::release-repository and release-tag go together: give both, or neither"
             exit 1
           fi
-          owner=${RELEASE_REPOSITORY%%/*}
           name=${RELEASE_REPOSITORY#*/}
-          if ! [[ "$RELEASE_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] \
-             || [[ "$owner" == . || "$owner" == .. || "$name" == . || "$name" == .. ]]; then
+          # The owner is a GitHub login: letters, digits and '-', not first.
+          if ! [[ "$RELEASE_REPOSITORY" =~ ^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$ ]] \
+             || [[ "$name" == . || "$name" == .. ]]; then
             annotate error "release-repository [$RELEASE_REPOSITORY] must be owner/name, such as QuantEcon/lecture-dp"
             exit 1
           fi
           if ! [[ "$RELEASE_TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
             annotate error "release-tag [$RELEASE_TAG] must be letters, digits, '.', '_' and '-' only, starting with a letter or a digit"
+            exit 1
+          fi
+          # git refuses these as a ref's name, and the API with them.
+          if [[ "$RELEASE_TAG" == *..* || "$RELEASE_TAG" == *. || "$RELEASE_TAG" == *.lock ]]; then
+            annotate error "release-tag [$RELEASE_TAG] is not a name git allows for a tag: no '..', and not ending in '.' or '.lock'"
             exit 1
           fi
           if [ "$HAVE_TOKEN" != true ]; then
@@ -332,7 +341,8 @@ runs:
       shell: bash
       env:
         MODE: ${{ inputs.mode }}
-        RELEASE_TOKEN: ${{ inputs.github-token }}
+        # Whether a token was given, not the token: only the upload holds it.
+        HAVE_TOKEN: ${{ inputs.github-token != '' }}
         ASSET_NAME: ${{ inputs.asset-name }}
         RELEASE_REPOSITORY: ${{ inputs.release-repository }}
         RELEASE_TAG: ${{ inputs.release-tag }}
@@ -360,7 +370,7 @@ runs:
             echo "assets-created=false" >> $GITHUB_OUTPUT
             exit 0
           fi
-          if [ -z "$RELEASE_TOKEN" ]; then
+          if [ "$HAVE_TOKEN" != true ]; then
             echo "::error::$ASKED but 'github-token' is empty. Pass a token via the github-token input (e.g. secrets.GITHUB_TOKEN)."
             exit 1
           fi
@@ -384,6 +394,9 @@ runs:
     # publish's release. gh then makes the release as a draft, uploads the
     # assets and only then publishes it, so the release event that the other
     # repository's deploy workflow runs on comes once the site is attached.
+    # gh deletes its draft when the upload or the publish fails; the step
+    # then deletes the tag it made, unless a release of it is still there,
+    # so the repository is left as it was and a re-run can take the same tag.
     - name: Create the release in release-repository
       id: release-elsewhere
       if: steps.create-assets.outputs.assets-created == 'true' && inputs.release-repository != ''
@@ -400,6 +413,10 @@ runs:
         # shellcheck source=scripts/workflow-command.sh
         . "$GITHUB_ACTION_PATH/../scripts/workflow-command.sh"
 
+        if ! command -v gh > /dev/null; then
+          echo "::error::release-repository needs gh, the GitHub CLI, on the runner's PATH, and this runner has none. GitHub's hosted runners have it; in a container job, install it or run this step outside the container"
+          exit 1
+        fi
         if ! BRANCH=$(gh api "repos/$RELEASE_REPOSITORY" --jq .default_branch); then
           annotate error "could not read $RELEASE_REPOSITORY (gh's message is above). Check its name, and that github-token can read it"
           exit 1
@@ -419,17 +436,35 @@ runs:
         fi
         if ! gh api -X POST "repos/$RELEASE_REPOSITORY/git/refs" \
             -f "ref=refs/tags/$RELEASE_TAG" -f "sha=$HEAD" > /dev/null; then
-          annotate error "could not create the tag $RELEASE_TAG in $RELEASE_REPOSITORY (gh's message is above). If the tag is there already, publish again under a tag not yet taken there. Otherwise check that github-token can write its contents"
+          annotate error "could not create the tag $RELEASE_TAG in $RELEASE_REPOSITORY (gh's message is above). 'Reference already exists' means a publish has taken that tag: publish again under one not yet taken there. A 403 or 404 means github-token cannot write that repository's contents"
           exit 1
         fi
         echo "Created the tag $RELEASE_TAG in $RELEASE_REPOSITORY at $HEAD, the head of $BRANCH"
 
         NOTES="The site built from $GITHUB_REPOSITORY at $GITHUB_SHA, by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID."
-        if ! gh release create "$RELEASE_TAG" --repo "$RELEASE_REPOSITORY" --verify-tag \
+        if gh release create "$RELEASE_TAG" --repo "$RELEASE_REPOSITORY" --verify-tag \
             --title "$RELEASE_TAG" --notes "$NOTES" "$ARCHIVE" "$CHECKSUM" "$MANIFEST"; then
-          annotate error "the tag $RELEASE_TAG is in $RELEASE_REPOSITORY, but its release could not be made (gh's message is above). The tag stays: publish again under a tag not yet taken there"
+          exit 0
+        fi
+
+        # The release could not be made. The tag is this step's own, made
+        # above. Delete it only when no release of it, draft or published, is
+        # there: a list that cannot be read keeps it too.
+        FAILED="the release of $RELEASE_TAG could not be made in $RELEASE_REPOSITORY (gh's message is above)"
+        if ! TAGS=$(gh api --paginate "repos/$RELEASE_REPOSITORY/releases?per_page=100" --jq '.[].tag_name'); then
+          annotate error "$FAILED, and its releases could not be listed, so the tag $RELEASE_TAG stays there. Delete it there, or publish again under a tag not yet taken"
           exit 1
         fi
+        if grep -qxF -- "$RELEASE_TAG" <<< "$TAGS"; then
+          annotate error "$FAILED, and a release of $RELEASE_TAG is still there, as a draft if gh could not remove it, so the tag stays. Check that release there before publishing again"
+          exit 1
+        fi
+        if ! gh api -X DELETE "repos/$RELEASE_REPOSITORY/git/refs/tags/$RELEASE_TAG" > /dev/null; then
+          annotate error "$FAILED, and deleting the tag $RELEASE_TAG that this step made there failed (gh's message is above), so the tag stays. Delete it there, or publish again under a tag not yet taken"
+          exit 1
+        fi
+        annotate error "$FAILED. The tag $RELEASE_TAG that this step made there is deleted again, so a re-run can use it"
+        exit 1
 
     - name: Upload release assets
       id: upload-release

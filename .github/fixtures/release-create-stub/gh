@@ -12,10 +12,18 @@
 #   gh api -X POST repos/<repo>/git/refs -f ref=refs/tags/<tag> -f sha=<sha>
 #       tags/<tag> holds the SHA; a tag already there is refused, as the
 #       API refuses it with 422 "Reference already exists"
+#   gh api -X DELETE repos/<repo>/git/refs/tags/<tag>
+#       removes tags/<tag>; a tag not there is refused with 422
+#   gh api --paginate repos/<repo>/releases?per_page=100 --jq .[].tag_name
+#       one line for each release, draft or published
 #   gh release create <tag> --repo <repo> --verify-tag --title <title>
 #       --notes <notes> <file>...
 #       releases/<tag>/ holds the files, with title and notes beside them in
-#       releases/<tag>.title and releases/<tag>.notes
+#       releases/<tag>.title and releases/<tag>.notes. For the tag in
+#       $GH_STUB_FAIL_RELEASE, the upload fails and, as gh does, the draft
+#       is deleted, so nothing is left; for the tag in $GH_STUB_FAIL_CLEANUP,
+#       the upload fails and so does that cleanup, leaving the draft,
+#       releases/<tag>/ with a file named .draft.
 #
 # Each call is appended to $GH_STUB_LOG. A call this stand-in does not
 # expect, another repository, or a GH_TOKEN other than $GH_STUB_TOKEN, the
@@ -60,6 +68,18 @@ case "${1:-}" in
       fi
       printf '%s\n' "${7#sha=}" > "$GH_STUB_STATE/tags/$tag"
       printf '{"ref":"refs/tags/%s"}\n' "$tag"
+    elif [ "$#" -eq 3 ] && [ "$1 $2" = "-X DELETE" ] && [[ "$3" == "repos/$repo/git/refs/tags/"* ]]; then
+      tag=${3#"repos/$repo/git/refs/tags/"}
+      if [ ! -e "$GH_STUB_STATE/tags/$tag" ]; then
+        echo "gh: Reference does not exist (HTTP 422)" >&2
+        exit 1
+      fi
+      rm "$GH_STUB_STATE/tags/$tag"
+    elif [ "$#" -eq 4 ] && [ "$1 $2" = "--paginate repos/$repo/releases?per_page=100" ] && [ "$3 $4" = "--jq .[].tag_name" ]; then
+      for dir in "$GH_STUB_STATE"/releases/*/; do
+        [ -d "$dir" ] && basename "$dir"
+      done
+      true
     else
       misuse "unexpected api call [$*]"
     fi
@@ -75,7 +95,17 @@ case "${1:-}" in
     [ "$#" -gt 0 ] || misuse "release create with no files"
     [ -e "$GH_STUB_STATE/tags/$tag" ] || { echo "tag $tag doesn't exist in the repo $repo, aborting due to --verify-tag flag" >&2; exit 1; }
     [ ! -e "$GH_STUB_STATE/releases/$tag" ] || { echo "a release with the same tag name already exists: $tag" >&2; exit 1; }
+    if [ "$tag" = "${GH_STUB_FAIL_RELEASE:-}" ]; then
+      echo "HTTP 502: Bad Gateway (https://uploads.github.com/...)" >&2
+      exit 1
+    fi
     mkdir "$GH_STUB_STATE/releases/$tag"
+    if [ "$tag" = "${GH_STUB_FAIL_CLEANUP:-}" ]; then
+      touch "$GH_STUB_STATE/releases/$tag/.draft"
+      echo "HTTP 502: Bad Gateway (https://uploads.github.com/...)" >&2
+      echo "cleaning up draft failed: HTTP 502" >&2
+      exit 1
+    fi
     for file in "$@"; do
       [ -f "$file" ] || { echo "$file: no such file" >&2; exit 1; }
       cp "$file" "$GH_STUB_STATE/releases/$tag/"
