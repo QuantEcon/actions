@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-04
+
 ### Added
 - **`build-lectures`**: an `engine` input, `jb1` by default, which builds as before with `jb build`,
   or `mystmd`, which runs mystmd's `myst build` from `source-dir`, the folder that holds
