@@ -4,7 +4,7 @@ description: >-
   needed. It can also attach the site to a release, as an archive with its checksum and a
   manifest: the release of the tag the run was triggered by, or a new release it creates in
   another repository. The upload, the deploy and the release assets can each run in a job of their
-  own.
+  own. In one job, it then checks that the site serves the build it deployed.
 author: 'QuantEcon'
 
 # Each description below is copied verbatim into the user manual
@@ -91,6 +91,21 @@ inputs:
       deploy does not use it.
     required: false
     default: ''
+  verify-deploy:
+    description: >-
+      With `mode: all`: `'true'`, the default, checks that the site serves the build this run
+      deployed, after the deploy and after the release assets, so a deploy that did not land
+      still gets its release. The action writes a directory of marker files,
+      `publish-gh-pages-<run>-<attempt>/`, into the site it uploads, and takes it out of
+      `build-dir` again straight after the upload, so it is not in the release archive. Then it
+      fetches one of them from `page-url` on each try, for about two minutes. The job fails if
+      the last try is answered 404, as when GitHub Pages drops a deploy at a commit it already
+      serves (#379), or if the site cannot be read: it needs `curl` on the runner, and a site the
+      runner can reach without signing in. `'false'` writes and checks nothing. The other modes
+      ignore it. Any value but `'true'` or `'false'` fails the job before anything runs, in
+      every mode.
+    required: false
+    default: 'true'
 
 outputs:
   page-url:
@@ -124,6 +139,7 @@ runs:
         ASSET_NAME: ${{ inputs.asset-name }}
         RELEASE_REPOSITORY: ${{ inputs.release-repository }}
         RELEASE_TAG: ${{ inputs.release-tag }}
+        VERIFY_DEPLOY: ${{ inputs.verify-deploy }}
         # Whether a token was given, not the token.
         HAVE_TOKEN: ${{ inputs.github-token != '' }}
       run: |
@@ -131,11 +147,21 @@ runs:
         . "$GITHUB_ACTION_PATH/../scripts/workflow-command.sh"
         single_line "mode=$MODE" "build-dir=$BUILD_DIR" "cname=$CNAME" \
           "create-release-assets=$CREATE_RELEASE_ASSETS" "asset-name=$ASSET_NAME" \
-          "release-repository=$RELEASE_REPOSITORY" "release-tag=$RELEASE_TAG" || exit 1
+          "release-repository=$RELEASE_REPOSITORY" "release-tag=$RELEASE_TAG" \
+          "verify-deploy=$VERIFY_DEPLOY" || exit 1
         case "$MODE" in
           all|upload|deploy|release) ;;
           *)
             annotate error "mode [$MODE] must be all, upload, deploy or release"
+            exit 1
+            ;;
+        esac
+        # In every mode, so that a value meant to turn the check off, such as
+        # 'no', fails rather than leaving it on (#379).
+        case "$VERIFY_DEPLOY" in
+          true|false) ;;
+          *)
+            annotate error "verify-deploy [$VERIFY_DEPLOY] must be 'true' or 'false'"
             exit 1
             ;;
         esac
@@ -250,12 +276,57 @@ runs:
       if: inputs.mode == 'all' || inputs.mode == 'deploy'
       uses: actions/configure-pages@v6
 
+    # The read-back's marker (#379): a deploy that GitHub reports as a success
+    # can change nothing, so the site must serve a file only this run's upload
+    # holds. One file per try, since the Pages CDN caches a 404: a try made
+    # before the deploy is served would answer a later try for the same path.
+    # A directory new to the run and attempt, so a re-run is not answered by
+    # the attempt before it, and not starting with a dot, which the upload
+    # leaves out. After "Prepare build directory", so the manifest counts the
+    # site alone. The outputs are written before the files, so that the next
+    # step but one takes out what a failure part-way here left.
+    - name: Mark this deploy
+      id: marker
+      if: inputs.mode == 'all' && inputs.verify-deploy == 'true'
+      shell: bash
+      env:
+        BUILD_DIR: ${{ inputs.build-dir }}
+      run: |
+        set -euo pipefail
+        # shellcheck source=scripts/workflow-command.sh
+        . "$GITHUB_ACTION_PATH/../scripts/workflow-command.sh"
+        tries=12
+        name="publish-gh-pages-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+        dir="$BUILD_DIR/$name"
+        if [ -e "$dir" ] || [ -L "$dir" ]; then
+          annotate error "build-dir already holds $name, which this action writes as the marker of this run's deploy: remove it from build-dir, or set verify-deploy: 'false'"
+          exit 1
+        fi
+        body="$GITHUB_SHA $GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+        { echo "dir=$dir"; echo "name=$name"; echo "tries=$tries"; echo "body=$body"; } >> "$GITHUB_OUTPUT"
+        mkdir "$dir"
+        for ((n = 1; n <= tries; n++)); do
+          echo "$body" > "$dir/$n.txt"
+        done
+        echo "The deployed site must serve $name/1.txt to $name/$tries.txt, one for each try, each holding [$body]"
+
     - name: Upload Pages artifact
       if: inputs.mode == 'all' || inputs.mode == 'upload'
       uses: actions/upload-pages-artifact@v5
       with:
         path: ${{ inputs.build-dir }}
         name: ${{ steps.check.outputs.artifact }}
+
+    # Whatever the upload did, so that the release archive, made from
+    # build-dir, and the caller's later steps never see the marker. Only a
+    # directory the step above made: it stops before its outputs when one is
+    # there already.
+    - name: Take the marker out of build-dir
+      if: always() && steps.marker.outputs.dir != ''
+      shell: bash
+      env:
+        MARKER_DIR: ${{ steps.marker.outputs.dir }}
+      run: rm -rf -- "$MARKER_DIR"
 
     # deploy-pages looks the artifact up once, by name, in a listing that can
     # lag the upload by seconds, and once by 46 (actions/deploy-pages#451). So
@@ -386,7 +457,7 @@ runs:
         TAG_NAME="$TAG" OUT_DIR="$RUNNER_TEMP" COMMIT_SHA="$GITHUB_SHA" \
           REPOSITORY="$GITHUB_REPOSITORY" ASSET_NAME="$ASSET_NAME" \
           bash "$GITHUB_ACTION_PATH/../scripts/package-release-assets.sh"
-        echo "assets-created=true" >> $GITHUB_OUTPUT
+        { echo "assets-created=true"; echo "tag=$TAG"; } >> "$GITHUB_OUTPUT"
 
     # Another repository's release (#354), with gh, not action-gh-release.
     # The tag is made first, through the API, which refuses a tag that
@@ -477,6 +548,104 @@ runs:
           ${{ steps.create-assets.outputs.manifest-name }}
       env:
         GITHUB_TOKEN: ${{ inputs.github-token }}
+
+    # The read-back (#379). After the release assets, so that a deploy Pages
+    # dropped still gets its release, and before the summary, which says the
+    # deployment succeeded. Try n fetches the marker's n.txt, a path no
+    # earlier request asked for, so a 404 the CDN cached from an earlier try
+    # cannot answer it. Only a 404 says the deploy was dropped; any other
+    # last answer, a sign-in page at the end of a redirect included, says the
+    # site could not be read. Each try starts with no answer, so the last
+    # try's is never an earlier one's. The body is compared, never printed.
+    # Each try's time limit is cut to what is left of the deadline, so the
+    # step ends in about two minutes however the network behaves. The
+    # harness shortens wait and deadline, and the marker step's tries, in
+    # its copy.
+    - name: Check the site serves this deploy
+      if: inputs.mode == 'all' && inputs.verify-deploy == 'true'
+      shell: bash
+      env:
+        PAGE_URL: ${{ steps.deploy.outputs.page-url }}
+        MARKER: ${{ steps.marker.outputs.name }}
+        TRIES: ${{ steps.marker.outputs.tries }}
+        BODY: ${{ steps.marker.outputs.body }}
+        ASSETS_CREATED: ${{ steps.create-assets.outputs.assets-created }}
+        RELEASE_TAG: ${{ steps.create-assets.outputs.tag }}
+      run: |
+        set -uo pipefail
+        # shellcheck source=scripts/workflow-command.sh
+        . "$GITHUB_ACTION_PATH/../scripts/workflow-command.sh"
+        wait=10 deadline=120
+        if ! command -v curl > /dev/null; then
+          echo "::error::verify-deploy needs curl on the runner's PATH, to read the deployed site back, and this runner has none. Install it before this step, or set verify-deploy: 'false'"
+          exit 1
+        fi
+        if [ -z "$PAGE_URL" ] || [ -z "$MARKER" ] || [ -z "$TRIES" ]; then
+          echo "::error::no page URL or no marker to check, so this deploy cannot be confirmed"
+          exit 1
+        fi
+        got="$RUNNER_TEMP/$MARKER.got" err="$RUNNER_TEMP/$MARKER.err"
+        base="${PAGE_URL%/}/$MARKER"
+        n=0 url='' status='' ended='' failed=''
+        SECONDS=0
+        while [ "$n" -lt "$TRIES" ]; do
+          # Read once, before the try: a --max-time of 0 is no limit.
+          left=$((deadline - SECONDS))
+          [ "$left" -ge 1 ] || break
+          n=$((n + 1))
+          url="$base/$n.txt"
+          rm -f "$got"
+          status='' ended='' failed=''
+          # -q first, so that a runner's ~/.curlrc, a --fail say, cannot
+          # change what a 404 looks like here.
+          if out=$(curl -q -sS -L --connect-timeout 10 --max-time "$((left < 20 ? left : 20))" \
+              -o "$got" -w '%{http_code} %{url_effective}' "$url" 2> "$err"); then
+            status=${out%% *} ended=${out#* }
+            if [ "$status" = 200 ] && [ "$(cat "$got")" = "$BODY" ]; then
+              echo "The site serves this deploy: $url, on try $n, after $SECONDS s"
+              exit 0
+            fi
+          else
+            failed=$(head -n 1 "$err")
+            ended=${out#* }
+          fi
+          if [ "$n" -ge "$TRIES" ] || [ $((SECONDS + wait)) -ge "$deadline" ]; then
+            break
+          fi
+          sleep "$wait"
+        done
+        tried="the last of $n tries, $url,"
+        if [ "$status" = 404 ]; then
+          # A redirect elsewhere, from a custom domain that points at another
+          # host say, can end in a 404 too: say where curl ended.
+          if [ -n "$ended" ] && [ "$ended" != "$url" ]; then
+            tried="$tried redirected to [$ended],"
+          fi
+          # Drops have been seen only on runs a tag started (#379's table).
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            why=", so the site most likely still serves an earlier deploy. GitHub Pages can drop a deploy from a tag at a commit it already serves (QuantEcon/actions#379)."
+            fix="To publish the site, push a new commit to the default branch (git commit --allow-empty makes one) and tag that, or, where this workflow also runs on workflow_dispatch, dispatch it on the default branch. Re-running this run deploys the same tag at the same commit again, which Pages can drop the same way."
+          else
+            why=". So far, GitHub Pages has been seen to drop a deploy only on a run a tag started (QuantEcon/actions#379), and a tag did not start this one: check what the site serves, since another deploy may have replaced this one."
+            fix="If the site still serves an earlier build, push a new commit to the default branch (git commit --allow-empty makes one) and publish from that."
+          fi
+          if [ "$ASSETS_CREATED" = true ]; then
+            assets="The release assets are attached to the release of $RELEASE_TAG."
+          else
+            assets="This run attached no release assets."
+          fi
+          annotate error "the deploy reported success, but the site does not serve this run's marker: $tried answered 404$why $assets $fix verify-deploy: 'false' turns this check off"
+        else
+          if [ -n "$failed" ]; then
+            answer="no answer ($failed)"
+          elif [ "$status" = 200 ]; then
+            answer="a 200 whose body is not this run's marker"
+          else
+            answer="HTTP status [$status]"
+          fi
+          annotate error "the deploy reported success, but the site could not be read back, so this deploy cannot be confirmed: $tried ended at [${ended:-no URL}] with $answer. A site that needs a sign-in, a runner that cannot reach the site, or a GitHub Pages outage gives this. Check the site by hand, or set verify-deploy: 'false' where the runner cannot read it"
+        fi
+        exit 1
 
     - name: Display Deployment Info
       shell: bash

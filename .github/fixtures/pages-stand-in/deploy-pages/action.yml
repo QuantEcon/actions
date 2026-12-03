@@ -1,10 +1,12 @@
 name: 'deploy-pages stand-in'
 description: >-
-  Stands in for actions/deploy-pages in the harness's publish-deploy-retry job,
-  which has no Pages site to deploy to. A Node action, as the real one is, so
-  that its outputs and its failure reach the steps after it the same way. Each
-  call takes the next word of the plan in the directory PAGES_STAND_IN names, and
-  appends a line to the calls file there. See index.js.
+  Stands in for actions/deploy-pages in the harness's publish-deploy-retry and
+  publish-readback jobs, which have no Pages site to deploy to. A Node action,
+  as the real one is, so that its outputs and its failure reach the steps after
+  it the same way. Each call takes the next word of the plan in the directory
+  PAGES_STAND_IN names, and appends a line to the calls file there. With
+  PAGES_STAND_IN_SERVE set, a deploy that lands extracts the uploaded site into
+  that directory, for the job to serve. See index.js.
 inputs:
   artifact_name:
     description: 'As deploy-pages: the name of the artifact to deploy.'

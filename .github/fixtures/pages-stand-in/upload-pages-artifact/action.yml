@@ -1,0 +1,40 @@
+name: 'upload-pages-artifact stand-in'
+description: >-
+  Stands in for actions/upload-pages-artifact in the harness's publish-readback
+  job. A run's artifact names are shared by all its jobs, and the real action
+  refuses a second upload under a name taken, which mode all's
+  github-pages-<attempt> is, by publish-deploy-retry's real upload. So this
+  makes the tar the real v5 makes on Linux, with the same flags and its
+  include-hidden-files default, and uploads nothing. It leaves the tar in the
+  directory PAGES_STAND_IN names, where the deploy-pages stand-in finds it,
+  and records the name it was given. It fails when that directory holds a
+  file named upload that says fail.
+inputs:
+  name:
+    description: 'As upload-pages-artifact: the artifact name.'
+    required: false
+    default: 'github-pages'
+  path:
+    description: 'As upload-pages-artifact: the directory to pack.'
+    required: true
+  retention-days:
+    description: 'As upload-pages-artifact; unused.'
+    required: false
+    default: '1'
+runs:
+  using: composite
+  steps:
+    - name: Stand in for upload-pages-artifact
+      shell: bash
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_NAME: ${{ inputs.name }}
+      run: |
+        set -euo pipefail
+        if [ -f "$PAGES_STAND_IN/upload" ] && [ "$(cat "$PAGES_STAND_IN/upload")" = fail ]; then
+          echo "upload-pages-artifact stand-in: failing, as the plan says"
+          exit 1
+        fi
+        tar --dereference --hard-dereference --directory "$INPUT_PATH" \
+          -cvf "$PAGES_STAND_IN/artifact.tar" --exclude=.git --exclude=.github '--exclude=.[^/]*' .
+        echo "$INPUT_NAME" > "$PAGES_STAND_IN/uploaded"

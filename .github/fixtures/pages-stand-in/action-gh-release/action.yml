@@ -1,0 +1,30 @@
+name: 'action-gh-release stand-in'
+description: >-
+  Stands in for softprops/action-gh-release in the harness's publish-readback
+  job, which can write no release. It copies each file it is given into the
+  release directory under the directory PAGES_STAND_IN names, and fails if one
+  is missing.
+inputs:
+  files:
+    description: 'As action-gh-release: the files to attach, one a line.'
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Stand in for action-gh-release
+      shell: bash
+      env:
+        FILES: ${{ inputs.files }}
+      run: |
+        set -euo pipefail
+        mkdir -p "$PAGES_STAND_IN/release"
+        while IFS= read -r f; do
+          [ -n "$f" ] || continue
+          if [ ! -f "$f" ]; then
+            echo "action-gh-release stand-in: no file [$f]"
+            exit 1
+          fi
+          cp "$f" "$PAGES_STAND_IN/release/"
+        done <<< "$FILES"
+        echo "action-gh-release stand-in: attached $(find "$PAGES_STAND_IN/release" -type f -printf '%f ')"
