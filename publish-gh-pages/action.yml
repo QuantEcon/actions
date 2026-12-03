@@ -555,10 +555,12 @@ runs:
     # earlier request asked for, so a 404 the CDN cached from an earlier try
     # cannot answer it. Only a 404 says the deploy was dropped; any other
     # last answer, a sign-in page at the end of a redirect included, says the
-    # site could not be read. The body is compared, never printed. Each try's
-    # time limit is cut to what is left of the deadline, so the step ends in
-    # about two minutes however the network behaves. The harness shortens
-    # wait and deadline, and the marker step's tries, in its copy.
+    # site could not be read. Each try starts with no answer, so the last
+    # try's is never an earlier one's. The body is compared, never printed.
+    # Each try's time limit is cut to what is left of the deadline, so the
+    # step ends in about two minutes however the network behaves. The
+    # harness shortens wait and deadline, and the marker step's tries, in
+    # its copy.
     - name: Check the site serves this deploy
       if: inputs.mode == 'all' && inputs.verify-deploy == 'true'
       shell: bash
@@ -614,18 +616,25 @@ runs:
         done
         tried="the last of $n tries, $url,"
         if [ "$status" = 404 ]; then
-          msg="the deploy reported success, but the site does not serve this run's marker: $tried answered 404, so the site most likely still serves an earlier deploy. GitHub Pages can drop a deploy from a tag at a commit it already serves (QuantEcon/actions#379)."
-          if [ "$ASSETS_CREATED" = true ]; then
-            msg="$msg The release assets are attached to the release of $RELEASE_TAG."
-          else
-            msg="$msg This run attached no release assets."
+          # A redirect elsewhere, from a custom domain that points at another
+          # host say, can end in a 404 too: say where curl ended.
+          if [ -n "$ended" ] && [ "$ended" != "$url" ]; then
+            tried="$tried redirected to [$ended],"
           fi
+          # Drops have been seen only on runs a tag started (#379's table).
           if [ "$GITHUB_REF_TYPE" = tag ]; then
-            msg="$msg To publish the site, push a new commit to the default branch (git commit --allow-empty makes one) and tag that, or, where this workflow also runs on workflow_dispatch, dispatch it on the default branch. Re-running this run deploys the same tag at the same commit again, which Pages can drop the same way."
+            why=", so the site most likely still serves an earlier deploy. GitHub Pages can drop a deploy from a tag at a commit it already serves (QuantEcon/actions#379)."
+            fix="To publish the site, push a new commit to the default branch (git commit --allow-empty makes one) and tag that, or, where this workflow also runs on workflow_dispatch, dispatch it on the default branch. Re-running this run deploys the same tag at the same commit again, which Pages can drop the same way."
           else
-            msg="$msg To publish the site, push a new commit to the default branch (git commit --allow-empty makes one) and publish from that. A re-run, or a dispatch at the same commit, deploys the same commit again, which Pages can drop the same way."
+            why=". So far, GitHub Pages has been seen to drop a deploy only on a run a tag started (QuantEcon/actions#379), and a tag did not start this one: check what the site serves, since another deploy may have replaced this one."
+            fix="If the site still serves an earlier build, push a new commit to the default branch (git commit --allow-empty makes one) and publish from that."
           fi
-          annotate error "$msg verify-deploy: 'false' turns this check off"
+          if [ "$ASSETS_CREATED" = true ]; then
+            assets="The release assets are attached to the release of $RELEASE_TAG."
+          else
+            assets="This run attached no release assets."
+          fi
+          annotate error "the deploy reported success, but the site does not serve this run's marker: $tried answered 404$why $assets $fix verify-deploy: 'false' turns this check off"
         else
           if [ -n "$failed" ]; then
             answer="no answer ($failed)"
