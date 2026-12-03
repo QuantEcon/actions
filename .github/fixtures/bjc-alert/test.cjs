@@ -8,7 +8,9 @@
 //   - the issue gives a command for each failed builder, and only for those,
 //     that builds the given source-dir into ./_build as the action did, with
 //     build-lectures' own flags and --path-output . (#229), then -n when
-//     nitpick is 'true' and extra-args as build-lectures splits it (#97);
+//     nitpick is 'true' and extra-args as build-lectures splits it (#97),
+//     an extra-args of no words being build-lectures' jb1 default, which
+//     the builds ran with, read from its check step (#337, #369);
 //   - each build is given the nitpick and extra-args the alert reads, and
 //     their defaults are build-lectures' own on jb1, which the cases take
 //     (#97, #337);
@@ -17,7 +19,8 @@
 //     extra-args, that its command exits 0 when the build fails on warnings
 //     and stops at the first one without --keep-going (#311). It reads the
 //     two flags as build-lectures' check of a jupyter build's warnings does
-//     (#300), and each case runs that check's own loop on its extra-args;
+//     (#300), and each case runs that check's own loop on its extra-args
+//     as the build is given it;
 //   - a later failure comments on the newest open issue that carries the
 //     first of issue-labels, and never on a pull request that carries it,
 //     however many newer ones do: with only pull requests labelled, it files
@@ -81,6 +84,10 @@ const JUPYTER_NOTE = 'The `jupyter` command also exits 0 when its build fails on
 // commands the issue must give, in the order it gives them, and says whether
 // the jupyter note follows them. A case that sets the flags gives those
 // commands too, written out as above.
+// In a case whose extra-args splits into no words, this stands for
+// build-lectures' default for an empty value, read from its check step when
+// the case runs (#369): the builds ran with it, so the commands give it.
+const JB1_DEFAULT = '<build-lectures jb1 default>';
 const EVERY_BUILD_FAILED = { JUPYTER_STATUS: 'failure', PDFLATEX_STATUS: 'failure', HTML_STATUS: 'failure' };
 const JUPYTER_FAILED = { JUPYTER_STATUS: 'failure', PDFLATEX_STATUS: 'skipped', HTML_STATUS: 'success' };
 const REPRO_CASES = [
@@ -103,13 +110,16 @@ const REPRO_CASES = [
       jupyter: `jb build ${SOURCE_DIR} --path-output . --builder=custom --custom-builder=jupyter -n -W --keep-going --all`,
       html: `jb build ${SOURCE_DIR} --path-output . -n -W --keep-going --all`,
     } },
-  { name: "extra-args '' and nitpick 'false': the builder's own flags alone, and no jupyter note",
-    status: { ...EVERY_BUILD_FAILED, NITPICK: 'false', EXTRA_ARGS: '' }, want: ['jupyter', 'pdflatex', 'html'], note: false,
+  { name: "extra-args '' and nitpick 'false': build-lectures' default, which the builds ran with, and the jupyter note (#369)",
+    status: { ...EVERY_BUILD_FAILED, NITPICK: 'false', EXTRA_ARGS: '' }, want: ['jupyter', 'pdflatex', 'html'], note: true,
     repro: {
-      jupyter: `jb build ${SOURCE_DIR} --path-output . --builder=custom --custom-builder=jupyter`,
-      pdflatex: `jb build ${SOURCE_DIR} --path-output . --builder pdflatex`,
-      html: `jb build ${SOURCE_DIR} --path-output .`,
+      jupyter: `jb build ${SOURCE_DIR} --path-output . --builder=custom --custom-builder=jupyter ${JB1_DEFAULT}`,
+      pdflatex: `jb build ${SOURCE_DIR} --path-output . --builder pdflatex ${JB1_DEFAULT}`,
+      html: `jb build ${SOURCE_DIR} --path-output . ${JB1_DEFAULT}`,
     } },
+  { name: "jupyter failed, with extra-args of whitespace alone: build-lectures' default, and the jupyter note (#369)",
+    status: { ...JUPYTER_FAILED, EXTRA_ARGS: ' \n  ' }, want: ['jupyter'], note: true,
+    repro: { jupyter: `jb build ${SOURCE_DIR} --path-output . --builder=custom --custom-builder=jupyter -n ${JB1_DEFAULT}` } },
   { name: 'jupyter failed, with --keep-going and -W in a cluster, -nW: the jupyter note',
     status: { ...JUPYTER_FAILED, NITPICK: 'false', EXTRA_ARGS: '--keep-going -nW' }, want: ['jupyter'], note: true,
     repro: { jupyter: `jb build ${SOURCE_DIR} --path-output . --builder=custom --custom-builder=jupyter --keep-going -nW` } },
@@ -422,8 +432,14 @@ async function main() {
   for (const t of REPRO_CASES) {
     await check(`the issue's commands to reproduce, ${t.name}`, async () => {
       const env = { ...FAILED, ...t.status };
+      // What each build is given: build-lectures reads an extra-args of no
+      // words as its jb1 default (#337), so its check of a jupyter build's
+      // warnings reads that, and the commands give it (#369).
+      const blank = env.EXTRA_ARGS.trim() === '';
+      const jb1 = blank ? jb1ExtraArgs(steps.dir) : '';
+      const given = blank ? jb1 : env.EXTRA_ARGS;
       // The note follows build-lectures' check: the case must agree with it.
-      const reads = guardReads(steps, env.EXTRA_ARGS);
+      const reads = guardReads(steps, given);
       if ((env.JUPYTER_STATUS === 'failure' && reads === 'true/true') !== t.note) {
         throw new Error(`the case expects ${t.note ? 'the' : 'no'} jupyter note, but the jupyter build is [${env.JUPYTER_STATUS}] and build-lectures' check reads -W/--keep-going as [${reads}] from extra-args [${env.EXTRA_ARGS}]`);
       }
@@ -431,7 +447,7 @@ async function main() {
       const block = w.body.match(/^3\. Reproduce locally:\n\n {3}```bash\n([\s\S]*?)\n {3}```\n\n([\s\S]*?)\n\n---$/m);
       if (!block) throw new Error(`the issue has no "Reproduce locally" block; body: [${w.body}]`);
       const got = block[1].split('\n').map(l => l.replace(/^ {3}/, ''));
-      const want = t.want.map(b => (t.repro || REPRO)[b]);
+      const want = t.want.map(b => (t.repro || REPRO)[b].replace(JB1_DEFAULT, jb1));
       if (got.join('\n') !== want.join('\n')) {
         throw new Error(`expected [${want.join(' | ')}], got [${got.join(' | ')}]`);
       }

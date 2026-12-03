@@ -105,17 +105,18 @@ inputs:
       cannot resolve fails the build; `'false'` leaves it out.
     required: false
     default: 'true'
-  # Spelled out, not '', though build-lectures now reads '' as its engine's
-  # default, which on jb1 is this same value (#337): the failure issue's
-  # commands to reproduce each build are written from this value, so an empty
-  # one would leave -W and --keep-going out of them.
+  # Spelled out, not '' as on build-lectures, so that the manual's table shows
+  # the value. An empty one means the same: build-lectures reads it as its
+  # engine's default, which on jb1 is this value (#337), and the failure
+  # alert writes its commands to reproduce each build with it (#369).
   extra-args:
     description: >-
       Passed to each build as the `build-lectures` input of the same name: further arguments for
       `jb build`, split on whitespace. The default is `build-lectures`' own, and setting this
       replaces it, so keep `-W --keep-going` in it: without `-W` a warning fails no build, and
-      the check that fails a `jupyter` build on its warnings needs both. The failure issue's
-      commands to reproduce each build use it.
+      the check that fails a `jupyter` build on its warnings needs both. Empty, or whitespace
+      alone, means `build-lectures`' default, `-W --keep-going`, for the builds and for the
+      failure issue's commands to reproduce each build alike.
     required: false
     default: '-W --keep-going'
 
@@ -601,8 +602,13 @@ runs:
           // build-lectures no output-dir, so it passes --path-output . and
           // builds ./_build, where the caches and the artifact come from.
           // Without it jb build writes into the book's own directory,
-          // <source-dir>/_build (#229).
-          const extraArgs = (process.env.EXTRA_ARGS || '').split(/\s+/).filter(Boolean);
+          // <source-dir>/_build (#229). An extra-args that splits into no
+          // words is build-lectures' own default, which the builds ran with:
+          // -W --keep-going on jb1 (#337, #369). bjc-alert reads that value
+          // from build-lectures' check step, so the harness fails if the two
+          // drift apart.
+          const given = (process.env.EXTRA_ARGS || '').split(/\s+/).filter(Boolean);
+          const extraArgs = given.length ? given : ['-W', '--keep-going'];
           const flags = [
             ...(process.env.NITPICK === 'true' ? ['-n'] : []),
             ...extraArgs,
