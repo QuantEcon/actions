@@ -5,7 +5,7 @@
 # digest (never 26.04: see .github/dependabot.yml), and that pull request builds
 # and smoke-tests the images before :latest moves. Both Dockerfiles pin the same
 # digest, which scripts/check-base-pins.sh enforces.
-FROM ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8
+FROM ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
 
 # Prevent interactive prompts during package installation
 ENV DEBIAN_FRONTEND=noninteractive
