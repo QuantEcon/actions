@@ -141,7 +141,7 @@ The gate does not reach:
   `publish.yml`, and the lecture matrix all build with `jb1`, and the canary's sources hold no
   `myst.yml`, so there is no canary build to stage it on. The action harness's
   `build-engine-inputs`, against a stand-in `myst`, and `build-mystmd`, a real `myst build` of a
-  small site in the lean image, are its only test;
+  small site in the lean image, are its only tests;
 - `publish-gh-pages`' read-back, which runs only in `mode: all`, while the gate and the canary's
   `publish.yml` deploy in the split modes. Stage it with the canary's `restore.yml`, whose
   `publish-gh-pages` step runs in `mode: all`, pinned to `@vX.Y.Z` on its `main`. If the release
