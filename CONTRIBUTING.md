@@ -137,6 +137,11 @@ The gate does not reach:
 - `setup-environment` outside a container, `setup-latex`, `deploy-cloudflare` and
   `preview-workers`, since the gate builds in a container and deploys to no Worker. Stage them
   with a throwaway workflow on a canary branch, or for `preview-workers` a canary PR as above;
+- `build-lectures` with `engine: mystmd`. The gate, the canary's `ci.yml`, `cache.yml` and
+  `publish.yml`, and the lecture matrix all build with `jb1`, and the canary's sources hold no
+  `myst.yml`, so there is no canary build to stage it on. The action harness's
+  `build-engine-inputs`, against a stand-in `myst`, and `build-mystmd`, a real `myst build` of a
+  small site in the lean image, are its only test;
 - the `deploy-release` reusable workflow, which the gate does not call. Stage it with a caller on
   the canary's `main` pinned to `quantecon/actions/.github/workflows/deploy-release.yml@vX.Y.Z`,
   whose calling job grants `actions: write` beside `contents: read`, `pages: write` and

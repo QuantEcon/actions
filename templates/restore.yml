@@ -6,7 +6,9 @@
 #   restore-gh-pages  downloads the release's archive and checksum, checks
 #                     the archive's SHA-256, and extracts the site.
 #   publish-gh-pages  deploys that site to GitHub Pages, as publish.yml
-#                     deploys a build.
+#                     deploys a build. In mode: all, its default, it then
+#                     reads the deploy back, and fails the job if the site
+#                     does not serve this run's marker file.
 #
 # It runs no repository or notebook code, so the Pages permissions can sit in
 # the same job as the download.
@@ -25,6 +27,11 @@
 #
 # The restored site stays up until the next publish, which replaces it: if the
 # fault is in the source, fix it, or pause publish.yml, before the next push.
+#
+# A failed read-back means the deploy reported success but the site was not
+# seen serving it: check what the site serves, and see Troubleshooting in
+# docs/user/actions/publish-gh-pages.md in QuantEcon/actions. Where the
+# runner cannot read the site, set verify-deploy: 'false' (below).
 #
 # Action versions: @v0 = latest 0.x release (floating); pin @v0.x.y for reproducibility. Latest at:
 #   https://github.com/quantecon/actions/releases
@@ -74,3 +81,4 @@ jobs:
         uses: quantecon/actions/publish-gh-pages@v0
         with:
           build-dir: ${{ steps.restore.outputs.build-dir }}
+          # verify-deploy: 'false'   # Only where the runner cannot read the site
