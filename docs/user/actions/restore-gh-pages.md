@@ -2,7 +2,7 @@
 
 > This describes `main`. For the version you pin, open the manual at that tag. Changes not yet released are under `[Unreleased]` in the [CHANGELOG](https://github.com/QuantEcon/actions/blob/main/CHANGELOG.md).
 
-Restores a site from one of the repository's GitHub releases, where [`publish-gh-pages`](publish-gh-pages.md) attached it as an archive, a checksum and a manifest: see its [Release assets](publish-gh-pages.md#release-assets). The action downloads the release's archive and checksum, checks the archive's SHA-256 before anything is extracted, and extracts the site. It does not deploy it: `publish-gh-pages`, the next step, deploys the restored site as it deploys a build.
+Restores a site from one of the repository's GitHub releases, where [`publish-gh-pages`](publish-gh-pages.md) attached it as an archive, a checksum and a manifest: see its [Release assets](publish-gh-pages.md#release-assets). The action downloads the release's archive and checksum, checks the archive's SHA-256 before anything is extracted, and extracts the site. It does not deploy it: `publish-gh-pages`, the next step, deploys the restored site as it deploys a build. In `mode: all` with `verify-deploy: 'true'`, both its defaults, as `restore.yml` runs it, that step then reads the deploy back from the site, and fails the job if the site does not serve it or cannot be read back: see its [Behaviour](publish-gh-pages.md#behaviour).
 
 A release is a recovery point. Restoring one puts the site back exactly as it was published, in about the time a download takes, with no build: no notebooks are executed, and nothing depends on today's packages still building the lectures as they did.
 
@@ -147,6 +147,8 @@ The next publish, from a push to `main`, a dispatch or a tag, replaces the resto
 **`… holds something other than files and directories, such as a symlink`.** The log lists the first 20. The action does not restore such an archive, since the Pages upload would follow the links. `publish-gh-pages` makes none from a built site: restore a release that it made.
 
 **A warning that the manifest `is not valid JSON`, or `gives no full commit SHA`.** The site was restored, and `commit` is empty. The manifest is only a record of the site, and the restore does not rely on it.
+
+**`the deploy reported success, but the site does not serve this run's marker`, or `the site could not be read back`, from the deploy.** The deploy of the restored site reported success, but `publish-gh-pages`' read-back did not see the site serve it, so the restore is not confirmed. Check what the site serves, and see [`publish-gh-pages`' Troubleshooting](publish-gh-pages.md#troubleshooting) for the error. Where the runner cannot read the site, set `verify-deploy: 'false'` on the `publish-gh-pages` step.
 
 **`Branch "…" is not allowed to deploy to github-pages due to environment protection rules`, from the deploy.** The workflow was run on a branch other than the default. Run it on the default branch: the release it restores does not depend on the branch.
 
