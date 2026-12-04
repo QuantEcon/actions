@@ -142,6 +142,14 @@ The gate does not reach:
   `myst.yml`, so there is no canary build to stage it on. The action harness's
   `build-engine-inputs`, against a stand-in `myst`, and `build-mystmd`, a real `myst build` of a
   small site in the lean image, are its only test;
+- `publish-gh-pages`' read-back, which runs only in `mode: all`, while the gate and the canary's
+  `publish.yml` deploy in the split modes. Stage it with the canary's `restore.yml`, whose
+  `publish-gh-pages` step runs in `mode: all`, pinned to `@vX.Y.Z` on its `main`. If the release
+  also stages a tag publish, push that tag at the new `main` first: `restore.yml` deploys that
+  commit, and a tag push at a commit already deployed can deploy nothing (#379). Then dispatch
+  `restore.yml` with an older release's tag, and re-run it once, so that the second attempt reads
+  its own marker directory. Check the read-back's log line, a later marker file fetched by hand,
+  and files of the restored site that nobody has requested yet;
 - the `deploy-release` reusable workflow, which the gate does not call. Stage it with a caller on
   the canary's `main` pinned to `quantecon/actions/.github/workflows/deploy-release.yml@vX.Y.Z`,
   whose calling job grants `actions: write` beside `contents: read`, `pages: write` and
