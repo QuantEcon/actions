@@ -150,6 +150,17 @@ The gate does not reach:
   `restore.yml` with an older release's tag, and re-run it once, so that the second attempt reads
   its own marker directory. Check the read-back's log line, a later marker file fetched by hand,
   and files of the restored site that nobody has requested yet;
+- `publish-gh-pages`' release upload, in `mode: release` without `release-repository` or in
+  `mode: all` with `create-release-assets: 'true'`, since the gate makes no release. Stage it with
+  the canary `publish.yml`'s `release-assets` step pinned to `@vX.Y.Z` on its `main`, and both its
+  paths. First a tag publish: push a `publish-<date>` tag at that `main` before anything deploys
+  its commit (#379); its run creates the release, with three assets: the archive, its checksum and
+  its manifest. Then the path the lecture sites take, assets attached to a release a person has
+  already published: set that release's notes by hand with `gh release edit`, and re-run only its
+  `release-assets` job, the same day, since the `html` artifact is kept for one day. Check that
+  the release keeps its id and the notes and stays published, that it has exactly three assets,
+  replaced rather than added, and that the downloaded archive passes `sha256sum --check` against
+  the checksum file;
 - the `deploy-release` reusable workflow, which the gate does not call. Stage it with a caller on
   the canary's `main` pinned to `quantecon/actions/.github/workflows/deploy-release.yml@vX.Y.Z`,
   whose calling job grants `actions: write` beside `contents: read`, `pages: write` and

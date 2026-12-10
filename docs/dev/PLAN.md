@@ -4,7 +4,7 @@ Current priorities for `QuantEcon/actions`, the repositories that use the action
 
 ## Current state
 
-- **Actions (11) and a reusable workflow:** `setup-environment`, `setup-latex`, `build-lectures`, `build-jupyter-cache`, `restore-jupyter-cache`, `preview-netlify`, `preview-cloudflare`, `preview-workers`, `publish-gh-pages`, `restore-gh-pages`, `deploy-cloudflare`, and the reusable workflow `deploy-release`. Latest release **`v0.24.1`** (2026-12-11). `@v0` points to **`v0.24.0`**, and moves to `v0.24.1` once that has passed the release gate.
+- **Actions (11) and a reusable workflow:** `setup-environment`, `setup-latex`, `build-lectures`, `build-jupyter-cache`, `restore-jupyter-cache`, `preview-netlify`, `preview-cloudflare`, `preview-workers`, `publish-gh-pages`, `restore-gh-pages`, `deploy-cloudflare`, and the reusable workflow `deploy-release`. Latest release **`v0.24.1`** (2026-12-10). `@v0` points to **`v0.24.1`**.
 - **Containers (2):** `quantecon` (full) and `quantecon-build` (lean), on the Anaconda 2026.07 baseline, with the Ubuntu base pinned by digest. See the Dependency policy below, and [CONTAINERS.md](CONTAINERS.md).
 - **Testing:** the action harness on every pull request, the container checks, and the canary repository; see [TESTING.md](TESTING.md). A release that changes what an action or a reusable workflow does passes the release gate, `gate.yml` in the canary, before `v0` moves, and anything the gate does not reach is staged there by hand ([CONTRIBUTING.md](../../CONTRIBUTING.md#staged-releases)).
 
@@ -12,11 +12,12 @@ Current priorities for `QuantEcon/actions`, the repositories that use the action
 
 | Repo | Actions used | Version |
 |---|---|---|
-| `lecture-dp` | Full chain: `restore-jupyter-cache`, `build-lectures`, `build-jupyter-cache`, `publish-gh-pages` | `@v0` |
+| `lecture-dp` | `restore-jupyter-cache` and `build-lectures` (`ci.yml`), `build-jupyter-cache` (`cache.yml`), and `deploy-release` (`deploy-release.yml`), which serves the site that `lectures` builds and releases here | `@v0` |
+| `test-lecture-dp` | `deploy-release` (`deploy-release.yml`): the test double that `lectures` released `dp` into for its publishing rehearsal, before `dp`'s cutover | `@v0` |
 | `lecture-python.myst` | `preview-netlify` (ci.yml), `publish-gh-pages` | `@v0` |
 | `test-actions-lecture-intro` | Full chain, `preview-netlify` and `preview-cloudflare` (`qe-preview-canary`): the canary | `@v0` |
 | `test-lecture-theme-sphinx` | `build-lectures` (`ci.yml`, `publish.yml`), `build-jupyter-cache` (`cache.yml`, weekly on Sunday at 03:00 UTC), `preview-netlify`, `publish-gh-pages`: a test corpus for the lecture theme | `@v0` |
-| `lectures` | `setup-environment` (on its full-image legs, `intro` and `advanced`) and `build-lectures` (`site-build.yml`): builds each published site from the shared lecture sources, on pushes, pull requests and twice a week. It builds six sites so far (`dp`, `intro`, `advanced`, `programming`, `intermediate` and `jax`), and publishes nothing yet | `@v0` |
+| `lectures` | `setup-environment` (on its full-image legs, `intro` and `advanced`), `build-lectures` and `preview-cloudflare` (`site-build.yml`; `preview-cloudflare` in `shadow.yml` too), and `publish-gh-pages` (`publish.yml`, in `mode: release` with `release-repository`): builds each published site from the shared lecture sources, on pushes, pull requests and twice a week. It builds six sites so far (`dp`, `intro`, `advanced`, `programming`, `intermediate` and `jax`), and publishes `dp` on dispatch, through a release in `lecture-dp` | `@v0` |
 | `lecture-jax` | `preview-netlify`, `publish-gh-pages` | `@v0` |
 | `lecture-python-intro` | `publish-gh-pages` | `@v0` |
 | `lecture-python-advanced.myst` | `publish-gh-pages` | `@v0` |
@@ -24,7 +25,7 @@ Current priorities for `QuantEcon/actions`, the repositories that use the action
 | `lecture-python-programming.fr` | `preview-netlify` (ci.yml), `publish-gh-pages` | `@v0` |
 | `continuous_time_mcs` | `publish-gh-pages` | `@v0` |
 
-All eight lecture repositories that use `publish-gh-pages` pass `create-release-assets: 'true'`, so each tagged publish leaves a release that `restore-gh-pages` can put back.
+All seven lecture repositories that use `publish-gh-pages` pass `create-release-assets: 'true'`, so each tagged publish leaves a release that `restore-gh-pages` can put back. `lectures` releases `dp` into `lecture-dp` in `mode: release`, which always attaches the site.
 
 The canary meets a release on each of its paths a day ahead of the consumers' Monday builds: on Sunday its `cache.yml` runs at 00:00 UTC, `ci.yml` at 01:00 and `publish.yml` at 02:00, and the last two fail unless their deploys serve their own build (QuantEcon/test-actions-lecture-intro#94). `canary-watch.yml`, here, reports a scheduled run of any of the three that is red, missing or disabled, and a workflow that has drifted from `templates/` at `v0` (#302). The canary's workflows name `@v0`, the tag a release moves, so a candidate is tested by the release gate instead (P0 below).
 
@@ -59,22 +60,26 @@ The lean image pins every package in its `environment.yml` that the `anaconda` m
 | Area | Issues | Where it stands |
 |---|---|---|
 | Testing | #282 | Stage 1, the harness, the canary and the release gate are live. #282, a harness run of the pinned wrangler against a stub of Cloudflare's API, is low priority |
-| Previews | #291 | A Cloudflare Pages preview never answers 404, since a build with no `404.html` makes Pages serve `index.html` for every unknown path. Low priority |
-| Preview speed | #92 (tracking), #147–#152, #154–#158 | HTML-only previews are decided (#146): #148 is unblocked, and the PDF check that goes with it is in `templates/ci.yml` |
+| Previews | #291, #299, #389 | #291: a Cloudflare Pages preview never answers 404, since a build with no `404.html` makes Pages serve `index.html` for every unknown path. Low priority. #299, `preview-workers`' pilot checks, waits for the first lecture repository that adopts it. #389 proposes previews for pull requests from forks, deployed from a `workflow_run` job that runs no pull-request code |
+| Building | #330, #364, #361, #390 | #330 reports Python warnings in cell outputs, as `warning-outputs` beside `error-outputs`. On mystmd, #364 fails `build-lectures` on execution errors, and #361 adds a Jupyter Book 2 engine. #390 proposes reporting what a pull request changed in each lecture's outputs |
+| Images | #349, #353, #397 | #349 (plotly's default font, Open Sans) and #353 (the `lmodern` TeX font) go in one image PR, #349's option A. #397 pins `sphinx-tojupyter`, which the two images now carry at different versions (1.0.1 and 0.6.0). An image PR merges after the full lecture matrix on its candidate images |
+| Publishing | #392, #393, #363 | #392 is an open design question: whether `publish-gh-pages` should read the deploy back in its split modes, and how. #393 lists follow-ups to the read-back and to `deploy-release`'s `verify` that needn't wait for it. #363 runs `deploy-release`'s actions at the caller's pinned version |
+| Upstream | #327 | An UPSTREAM candidate: on a cache hit, myst-nb writes the notebook without the cached outputs. Nothing is filed upstream without the maintainer's review |
+| Preview speed | #92 (tracking), #148–#152, #154–#158 | HTML-only previews are decided (#146): #148 is unblocked, and the PDF check that goes with it is in `templates/ci.yml` |
 | Environment and reproducibility | #30, #129, #18, #2 | #30 is backlog item 12; #129 is parked as a discussion; #18, container-mode caching, is parked until a repository passes `environment-update`; #2 is exploratory |
-| New actions and decisions | #96, #183, #185, #186 | #96 is parked until [quantecon-book-theme#359](https://github.com/QuantEcon/quantecon-book-theme/issues/359) moves: #195 chose to SHA-pin the `.notebooks` pushes in place (QuantEcon/workspace-lectures#58) rather than build an action with a known end of life. A series whose site is built elsewhere gets its push from `deploy-release`'s `notebooks` job instead (#356). #183 tracks alternatives to the RunsOn GPU image. #185 proposes a shared Colab check that runs the built notebooks in Colab's image, and waits for #2; #186 proposes build-time monitoring across the lecture repositories |
-| Docs | #29, #178, #179 | #29 is backlog item 11; #179 publishes the manual |
+| New actions and decisions | #96, #183, #185, #186, #387 | #96 is parked until [quantecon-book-theme#359](https://github.com/QuantEcon/quantecon-book-theme/issues/359) moves: #195 chose to SHA-pin the `.notebooks` pushes in place (QuantEcon/workspace-lectures#58) rather than build an action with a known end of life. A series whose site is built elsewhere gets its push from `deploy-release`'s `notebooks` job instead (#356). #183 tracks alternatives to the RunsOn GPU image. #185 proposes a shared Colab check that runs the built notebooks in Colab's image, and waits for #2; #186 proposes build-time monitoring across the lecture repositories; #387 proposes a reusable secret-scanning check (gitleaks) for QuantEcon repositories |
+| Docs | #29, #179 | #29 is backlog item 11; #179 publishes the manual |
 | Work plan | #319 | The next release and the next wave |
 
 ## Rollout status
 
 ### Phase 1: `lecture-dp` — complete
 
-`lecture-dp` runs the full chain in production at `@v0`.
+`lecture-dp` ran the full chain in production at `@v0`. Its site is now built in `lectures` and served by `deploy-release` (Consumers, above).
 
 ### Phase 2: the other lecture repositories
 
-Previews first ([meta#327](https://github.com/QuantEcon/meta/issues/327)), then CPU full chains, GPU last. `publish-gh-pages` is already at 8/8 across the publishing lecture repositories, all on `@v0` (Consumers, above); this table is about the full chain.
+Previews first ([meta#327](https://github.com/QuantEcon/meta/issues/327)), then CPU full chains, GPU last. `publish-gh-pages` is already at 7/7 across the lecture repositories that publish their own sites, all on `@v0`, and `lectures` publishes `dp` with it (Consumers, above); this table is about the full chain.
 
 | # | Repository | Runner | Status |
 |---|---|---|---|
