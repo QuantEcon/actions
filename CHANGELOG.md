@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- **`preview-netlify`**: its lockfile is refreshed with `npm audit fix`, so the netlify-cli 27.23.0
+  that `npm ci` installs no longer resolves a package with a published critical or high advisory,
+  apart from `tar`. 42 entries change, among them `cross-spawn` 7.0.6 → 7.1.2 (critical), and `ws`
+  8.21.3 → 8.23.2, `body-parser` 2.3.0 → 2.4.0, `follow-redirects` 1.16.0 → 1.16.3 and
+  `http-proxy-middleware` 3.0.7 → 3.0.11 (high). `npm audit` now reports 12 findings, down from
+  21: 11 moderate, and `tar` (high), whose fixed release is tar 8, outside the `^7` that
+  `@netlify/edge-bundler` and `@mapbox/node-pre-gyp` declare. netlify-cli stays at 27.23.0 and
+  `package.json` is unchanged. Whether the action's `netlify deploy` runs any of these packages'
+  affected code was not traced. The harness installs the lockfile with `npm ci` and checks the
+  CLI's version. (#396)
+
 ## [0.24.0] - 2026-12-04
 
 ### Added
