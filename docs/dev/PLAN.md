@@ -79,7 +79,7 @@ The lean image pins every package in its `environment.yml` that the `anaconda` m
 
 ### Phase 2: the other lecture repositories
 
-Previews first ([meta#327](https://github.com/QuantEcon/meta/issues/327)), then CPU full chains, GPU last. `publish-gh-pages` is already at 8/8 across the publishing lecture repositories, all on `@v0` (Consumers, above); this table is about the full chain.
+Previews first ([meta#327](https://github.com/QuantEcon/meta/issues/327)), then CPU full chains, GPU last. `publish-gh-pages` is already at 7/7 across the lecture repositories that publish their own sites, all on `@v0`, and `lectures` publishes `dp` with it (Consumers, above); this table is about the full chain.
 
 | # | Repository | Runner | Status |
 |---|---|---|---|
