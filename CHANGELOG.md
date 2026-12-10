@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.24.1] - 2026-12-11
+
+### Changed
+- **`preview-netlify`, `preview-cloudflare`, `preview-workers`, `deploy-cloudflare`**: through
+  Dependabot's lockfile bumps, `preview-cloudflare`, `preview-workers` and `deploy-cloudflare` pin
+  wrangler 4.171.0, up from 4.166.0, and `preview-netlify` pins netlify-cli 27.23.0, up from
+  27.20.1. In the three wrangler lockfiles `ws` moves from 8.21.0 to 8.23.1, outside
+  GHSA-37g9-w4hg-h9qr. Neither CLI raises its minimum Node, which stays at 22.12 for wrangler and
+  22.13 for netlify-cli. The harness installs each from its lockfile and runs it. (#386, #394)
+- **`publish-gh-pages`**: `softprops/action-gh-release`, which attaches the release assets, moves
+  from 3.0.4 to 3.0.5, through Dependabot's bump. When a run passes only files, as this action
+  does, the patch release skips updating an existing release's metadata and only uploads the
+  assets, so a release a person published keeps its notes and settings as they were. (#395)
+- **Container images**: both images move to the Ubuntu 24.04 base digest `168a88c`, through
+  Dependabot's bump. The rebuild resolved `quantecon-build`'s `sphinx-tojupyter>=0.6.0` to 1.0.1,
+  which no longer brings in the 23 packages that 0.6.0 required, `dask[distributed]` and `nbdime`
+  among them, and moved `snowballstemmer`, `sqlalchemy` and `threadpoolctl` by a minor or patch
+  release. `quantecon` pins `sphinx-tojupyter==0.6.0`, and its package list is unchanged, so the
+  two images carry different sphinx-tojupyter versions until #397 pins both. In the lean image a
+  `jupyter` build under `-W --keep-going` now exits 1 when it logs a warning, as sphinx-tojupyter
+  has since 0.7.0; under 0.6.0 it exited 0. `build-lectures` already failed such a build with its
+  own check (#300), so its callers see the same result, with the error now from `jb` itself. A
+  direct `jb build` sees the new exit status, and `build-jupyter-cache`'s failure issue still says
+  that a `jupyter` build exits 0 on warnings. sphinx-tojupyter 1.0 also warns about the execution,
+  website and PDF options it no longer reads, which fails a `-W` build. The lecture matrix built
+  all four lecture series green on both images, on the candidate images and again after the merge.
+  `:latest` moved on 2026-12-10, before this release. (#385)
+
 ### Security
 - **`preview-netlify`**: its lockfile is refreshed with `npm audit fix`, so the netlify-cli 27.23.0
   that `npm ci` installs no longer resolves a package with a published critical or high advisory,
