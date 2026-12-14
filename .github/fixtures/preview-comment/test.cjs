@@ -42,8 +42,9 @@
 //     toc-file that is not a plain path from the repository root.
 //
 // Usage: node test.cjs STEPS_JSON, where STEPS_JSON maps each action's
-// directory to its `check-inputs`, `comment-script` and `comment` steps and
-// every step's condition (the harness job writes it with PyYAML).
+// directory to its `check-inputs`, `comment-script` and `comment` steps, the
+// env of its `decide` and `detect-changes` steps, every step's condition and
+// every output's value (the harness job writes it with PyYAML).
 'use strict';
 
 const fs = require('node:fs');
@@ -612,8 +613,18 @@ const WIRING = {
       comment: "steps.decide.outputs.deploy == 'true' && github.event_name == 'pull_request' && (inputs.placeholder == 'true' || steps.deploy.outputs.deploy-url != '')",
       'check-inputs': '',
     },
+    // Every output, exactly: the action's own below, and this one.
+    outputs: {
+      'changed-files': '${{ steps.detect-changes.outputs.changed-files }}',
+    },
   },
   'preview-netlify': {
+    // What the decision's messages call the preview.
+    decide: { PROVIDER: 'Netlify' },
+    outputs: {
+      deployed: "${{ steps.deploy.outputs.deploy-url != '' && 'true' || 'false' }}",
+      'deploy-url': '${{ steps.deploy.outputs.deploy-url }}',
+    },
     comment: { PREVIEW_SITE: '${{ inputs.netlify-site-name }}' },
     check: {
       PLACEHOLDER: '${{ inputs.placeholder }}', DEPLOY: '${{ steps.decide.outputs.deploy }}', SITE_NAME: '${{ inputs.netlify-site-name }}',
@@ -623,8 +634,18 @@ const WIRING = {
     },
   },
   // Two modes (#402): each deploys from a step of its own, and the comment
-  // takes its provider, URLs and site from the mode.
+  // takes its provider, URLs and site from the mode. Only one of `deploy`
+  // (Pages) and `deploy-workers` runs, so each output reads both, and the
+  // decision names the preview as each mode's action did: Cloudflare Workers
+  // in Workers mode, Cloudflare in Pages mode. No other job sees a
+  // Workers-mode deploy-url, which a real upload alone sets.
   'preview-cloudflare': {
+    decide: { PROVIDER: "${{ steps.mode.outputs.mode == 'workers' && 'Cloudflare Workers' || 'Cloudflare' }}" },
+    outputs: {
+      deployed: "${{ (steps.deploy.outputs.deploy-url != '' || steps.deploy-workers.outputs.deploy-url != '') && 'true' || 'false' }}",
+      'deploy-url': '${{ steps.deploy.outputs.deploy-url || steps.deploy-workers.outputs.deploy-url }}',
+      'deployment-url': '${{ steps.deploy.outputs.deployment-url || steps.deploy-workers.outputs.deployment-url }}',
+    },
     comment: {
       PROVIDER: "${{ steps.mode.outputs.mode == 'workers' && 'workers' || 'cloudflare' }}",
       PREVIEW_SITE: '${{ steps.check-inputs.outputs.site }}',
@@ -648,6 +669,12 @@ const WIRING = {
     },
   },
   'preview-workers': {
+    decide: { PROVIDER: 'Cloudflare Workers' },
+    outputs: {
+      deployed: "${{ steps.deploy.outputs.deploy-url != '' && 'true' || 'false' }}",
+      'deploy-url': '${{ steps.deploy.outputs.deploy-url }}',
+      'deployment-url': '${{ steps.deploy.outputs.deployment-url }}',
+    },
     comment: { PREVIEW_SITE: '${{ steps.check-inputs.outputs.site }}' },
     check: {
       PLACEHOLDER: '${{ inputs.placeholder }}', DEPLOY: '${{ steps.decide.outputs.deploy }}', ALIAS: '${{ steps.decide.outputs.alias }}',
@@ -871,6 +898,13 @@ async function main() {
       const want = WIRING[action].check;
       for (const key of new Set([...Object.keys(want), ...Object.keys(s.check.env)])) {
         if (s.check.env[key] !== want[key]) problems.push(`check-inputs env ${key} is [${s.check.env[key]}], not [${want[key]}]`);
+      }
+      for (const [key, want] of Object.entries(WIRING[action].decide)) {
+        if (s.decide.env[key] !== want) problems.push(`decide env ${key} is [${s.decide.env[key]}], not [${want}]`);
+      }
+      const outputs = { ...WIRING.common.outputs, ...WIRING[action].outputs };
+      for (const key of new Set([...Object.keys(outputs), ...Object.keys(s.outputs)])) {
+        if (s.outputs[key] !== outputs[key]) problems.push(`output ${key}'s value is [${s.outputs[key]}], not [${outputs[key]}]`);
       }
       if (problems.length) throw new Error(problems.join('; '));
     });

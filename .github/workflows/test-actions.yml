@@ -8029,6 +8029,10 @@ jobs:
     #   - the bash step that finds the script, from the action's directory;
     #   - the github-script body, called as actions/github-script calls it,
     #     with the step's env.
+    # It also pins the wiring the cases take for granted: each step's
+    # condition and env, the decision's PROVIDER, and each output's value,
+    # which in preview-cloudflare reads both modes' deploy steps (#402),
+    # since no other job can see a Workers-mode deploy-url.
     # It asserts that each deploy's comment renders as v0.14.0's inline
     # scripts rendered it, after one hidden marker line (those fixtures are
     # their bodies), and preview-workers' as its own fixtures, which came
@@ -8067,16 +8071,20 @@ jobs:
           steps = {}
           for d in sys.argv[1:]:
               with open(os.path.join(d, 'action.yml')) as f:
-                  by_id = {s['id']: s for s in yaml.safe_load(f)['runs']['steps'] if 'id' in s}
+                  action = yaml.safe_load(f)
+              by_id = {s['id']: s for s in action['runs']['steps'] if 'id' in s}
               check, resolve, comment = by_id['check-inputs'], by_id['comment-script'], by_id['comment']
               steps[d] = {
                   'dir': os.path.abspath(d),
                   'check': {'shell': check['shell'], 'env': check['env'], 'run': check['run']},
                   'detect': {'env': by_id['detect-changes']['env']},
+                  'decide': {'env': by_id['decide']['env']},
                   'resolve': {'shell': resolve['shell'], 'run': resolve['run']},
                   'comment': {'uses': comment['uses'], 'env': comment['env'], 'with': comment['with']},
                   # Each step's condition, by id, '' for none.
                   'if': {k: str(s.get('if', '')) for k, s in by_id.items()},
+                  # Each output's value expression, by name.
+                  'outputs': {k: str(o.get('value', '')) for k, o in action['outputs'].items()},
               }
           json.dump(steps, sys.stdout)
           PY
