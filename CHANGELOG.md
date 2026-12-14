@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `engine` is `jb1`, and any other value fails the job before anything runs, on every event, with
   `build-lectures`' message. The harness's `build-mystmd` job builds a site with a page for each
   rule with mystmd 1.13.0, with and without `folders: true`, and checks that every page is where
-  the comment links it. Not breaking. (#402)
+  the comment links it. Not breaking. (#402, #404)
 
 ## [0.24.1] - 2026-12-10
 
