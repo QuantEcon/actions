@@ -1,0 +1,83 @@
+# sites/dp/_toc.yml beside it, as mystmd's project.toc, for toc-file with
+# engine: mystmd (#402). dp-mystmd.tsv is what it must list from changes.tsv,
+# each lecture at its page's slug. The downloads entry is not a page.
+version: 1
+project:
+  title: Dynamic Programming
+  downloads:
+    - file: status.md
+      title: Not a page
+  toc:
+    - file: intro.md
+    - title: Introduction
+      children:
+        - file: short_path.md
+    - title: Job Search
+      children:
+        - file: mccall_model.md
+        - file: mccall_model_with_separation.md
+        - file: mccall_model_with_sep_markov.md
+        - file: mccall_fitted_vfi.md
+        - file: mccall_risk.md  # site addition: intermediate's Job Search lecture lecture-dp lacks (sites/README.md)
+        - file: mccall_persist_trans.md
+        - file: career.md
+        - file: jv.md
+        - file: odu.md
+    - title: Optimal Savings
+      children:
+        - file: os.md
+        - file: os_numerical.md
+        - file: os_stochastic.md
+        - file: os_time_iter.md
+        - file: os_egm.md
+        - file: os_egm_jax.md
+    - title: Income Fluctuation Problems
+      children:
+        - file: ifp_discrete.md
+        - file: ifp_opi.md
+        - file: ifp_egm.md
+        - file: ifp_egm_transient_shocks.md
+        - file: ifp_advanced.md
+    - title: Markov Decision Processes
+      children:
+        - file: discrete_dp.md
+        - file: inventory_q.md
+        - file: rs_inventory_q.md
+        - file: mccall_q.md
+    - title: LQ Control
+      children:
+        - file: lqcontrol.md
+        - file: lagrangian_lqdp.md
+        - file: cross_product_trick.md
+        - file: perm_income.md
+        - file: perm_income_cons.md
+        - file: lq_inventories.md
+    - title: Advanced LQ Control
+      children:
+        - file: cons_news.md
+        - file: smoothing.md
+        - file: smoothing_tax.md
+        - file: markov_jump_lq.md
+        - file: tax_smoothing_1.md
+        - file: tax_smoothing_2.md
+        - file: tax_smoothing_3.md
+        - file: lqramsey.md
+    - title: Dynamic Programming Squared
+      children:
+        - file: un_insure.md
+        - file: dyn_stack.md
+        - file: calvo_machine_learn.md
+        - file: calvo.md
+        - file: calvo_abreu.md
+        - file: opt_tax_recur.md
+        - file: amss.md
+        - file: amss2.md
+        - file: amss3.md
+        - file: chang_ramsey.md
+        - file: chang_credible.md
+    - title: Other
+      children:
+        - file: zreferences.md
+        - file: status.md
+site:
+  template: book-theme

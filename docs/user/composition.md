@@ -26,11 +26,12 @@ The actions are steps in one chain. A cache build on the default branch executes
 | `build-lectures`, `jupyter` and `pdflatex` | `build-lectures`, `html` | The notebooks and the PDF, for download from the site | `_build/jupyter` and `_build/latex`, in the same job. The `html` step copies them in with `html-copy-notebooks` and `html-copy-pdf` |
 | `build-lectures`, `html` | The delivery action | The site | Its `build-path` output, such as `./_build/html`, given as the delivery action's `build-dir`. When the delivery runs in a job of its own, as both templates' deploys do, the build job uploads that directory as an artifact for it: for a preview, an artifact the deploy job downloads; for GitHub Pages, the Pages artifact that `publish-gh-pages`' `mode: upload` makes and `mode: deploy` deploys |
 
-Three settings have to agree across the chain:
+Four settings have to agree across the chain:
 
 - **`execute_notebooks: cache`** under `execute:` in the book's `_config.yml`. Without it Jupyter Book executes the notebooks without jupyter-cache, and there is no execution cache to save or restore.
 - **The environment files.** Both caches' keys hash `environment` and `environment-update`, so give `restore-jupyter-cache` the same files as `build-jupyter-cache`. A different `environment` file restores nothing, on purpose: the old outputs were made with other packages.
 - **`source-dir`.** The execution cache's key hashes the lectures under it, and every action that builds needs the same book.
+- **`engine`.** A preview action takes the value `build-lectures` builds the site with, so that its comment links each changed lecture where that engine serves the page: `<page>.html` for `jb1`, and the page's slug for `mystmd`.
 
 ## Formats
 

@@ -6,15 +6,20 @@
 #
 # Inputs (environment variables):
 #   LECTURES_DIR  - directory holding lecture .md files (e.g. "lectures")
-#   TOC_FILE      - optional: a _toc.yml whose pages are the lectures (#336)
+#   TOC_FILE      - optional: a _toc.yml whose pages are the lectures (#336),
+#                   or with ENGINE=mystmd a myst.yml (#402)
+#   ENGINE        - optional: jb1, the default, or mystmd, what builds the
+#                   site, as the action's engine input
 #   BASE_SHA      - PR base commit SHA (the tip of the base branch)
 #   HEAD_SHA      - PR head commit SHA
 #
 # Outputs (appended to $GITHUB_OUTPUT):
 #   changed-files       - newline-separated list of changed lecture files
 #   changed-pages       - with TOC_FILE, each file's page in the toc, in the
-#                         same order, which the comment links to
-#   strip-lectures-dir  - "true" if _toc.yml lives inside LECTURES_DIR
+#                         same order, which the comment links to: with
+#                         ENGINE=mystmd, the page's place in the site
+#   strip-lectures-dir  - "true" if _toc.yml lives inside LECTURES_DIR, with
+#                         ENGINE=jb1 and no TOC_FILE
 #
 # With TOC_FILE, the toc decides which added or modified .md files are
 # lectures, not the path rules below: scripts/preview-comment.cjs reads it,
@@ -49,6 +54,7 @@
 : "${HEAD_SHA:?HEAD_SHA is required}"
 lectures_dir="${LECTURES_DIR:-lectures}"
 toc_file="${TOC_FILE:-}"
+engine="${ENGINE:-jb1}"
 
 first_depth=64
 max_depth=1024
@@ -202,11 +208,12 @@ fi
 if [ -n "$toc_file" ]; then
   echo "📁 Listing the changed lectures that ${toc_file} names"
   if selected=$(printf '%s' "$toc_candidates" \
-      | TOC_FILE="$toc_file" LECTURES_DIR="$lectures_dir" \
+      | TOC_FILE="$toc_file" LECTURES_DIR="$lectures_dir" ENGINE="$engine" \
         node "$(dirname "${BASH_SOURCE[0]}")/preview-comment.cjs" toc-select 2>"$git_err"); then
     nl=$'\n'
     while IFS=$'\t' read -r file page; do
-      [ -n "$file" ] || continue
+      # Both, or neither: the comment pairs the two lists line for line.
+      [ -n "$file" ] && [ -n "$page" ] || continue
       echo "✓ Changed: $file"
       changed_lecture_files="${changed_lecture_files:+${changed_lecture_files}${nl}}${file}"
       changed_pages="${changed_pages:+${changed_pages}${nl}}${page}"
@@ -237,6 +244,11 @@ output changed-pages "$changed_pages"
 if [ -n "$toc_file" ]; then
   echo "strip-lectures-dir=false" >> "$GITHUB_OUTPUT"
   echo "📁 Each link is the page that ${toc_file} names"
+elif [ "$engine" = mystmd ]; then
+  # mystmd serves a page at its slug, from the file's name alone, wherever
+  # _toc.yml is.
+  echo "strip-lectures-dir=false" >> "$GITHUB_OUTPUT"
+  echo "📁 engine: mystmd - each link is the slug of the lecture's file name"
 elif [ -f "${lectures_dir}/_toc.yml" ]; then
   echo "strip-lectures-dir=true" >> "$GITHUB_OUTPUT"
   echo "📁 _toc.yml found in ${lectures_dir}/ - will strip directory from URLs"

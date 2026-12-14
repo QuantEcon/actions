@@ -39,12 +39,21 @@
 //     preview-change-detection asserts of the deploy's change detection, and
 //     links each at its page; a toc it cannot read, or that names no page, is
 //     a warning, and the comment lists no lectures; the input check refuses a
-//     toc-file that is not a plain path from the repository root.
+//     toc-file that is not a plain path from the repository root;
+//   - with engine (#402): jb1, given or empty, renders every fixture above
+//     as before; mystmd links each lecture at its page's slug, the MYSTMD
+//     fixtures, and, with dp's myst.yml as toc-file, the placeholder lists
+//     the files of ../preview-toc/changes.tsv that ../preview-toc/
+//     dp-mystmd.tsv lists, at its slugs, as preview-change-detection asserts
+//     of the deploy's change detection; the input check refuses any other
+//     value, as build-lectures does. build-mystmd checks the slugs against a
+//     real mystmd build.
 //
 // Usage: node test.cjs STEPS_JSON, where STEPS_JSON maps each action's
 // directory to its `check-inputs`, `comment-script` and `comment` steps, the
-// env of its `decide` and `detect-changes` steps, every step's condition and
-// every output's value (the harness job writes it with PyYAML).
+// env of its `decide` and `detect-changes` steps, every step's condition,
+// every output's value and each input's default (the harness job writes it
+// with PyYAML).
 'use strict';
 
 const fs = require('node:fs');
@@ -89,14 +98,17 @@ const keyedMarker = (provider, key) => MARKER[provider].replace(/ -->$/, `:${key
 const TOC_FIXTURES = path.join(__dirname, '..', 'preview-toc');
 const DP_TOC = 'sites/dp/_toc.yml';
 const JAX_TOC = 'sites/jax/_toc.yml';
+// dp's toc as a myst.yml's, for engine: mystmd (#402).
+const DP_MYST = 'sites/dp/myst.yml';
 const tocText = file => fs.readFileSync(path.join(TOC_FIXTURES, file), 'utf8');
-const TOCS = { [DP_TOC]: tocText(DP_TOC), [JAX_TOC]: tocText(JAX_TOC) };
+const TOCS = { [DP_TOC]: tocText(DP_TOC), [JAX_TOC]: tocText(JAX_TOC), [DP_MYST]: tocText(DP_MYST) };
 const TOC_PR_FILES = tocText('changes.tsv').split('\n').filter(l => l && !l.startsWith('#')).map(l => {
   const [status, filename, previous] = l.split('\t');
   return previous ? { filename, status, previous_filename: previous } : { filename, status };
 });
 const tocListed = site => tocText(`${site}.tsv`).split('\n').filter(l => l).map(l => l.split('\t'));
 const DP_LISTED = tocListed('dp');
+const DP_MYSTMD_LISTED = tocListed('dp-mystmd');
 
 // Each one is a fixture, <name>.md: the step env the action would pass, as
 // the deploy and change detection would set it.
@@ -245,16 +257,48 @@ const KEYED_PENDING = [
   },
 ];
 
+// engine: mystmd's fixtures (#402), <name>.md, rendered by the shared script
+// and read by eye: each lecture linked at its page's slug, <slug>/, by the
+// deploy and the placeholder, with no toc-file and with dp's myst.yml.
+const MYSTMD = [
+  {
+    // The slug of each file's name: aiyagari, mccall-model.
+    name: 'netlify-mystmd', action: 'preview-netlify',
+    env: { ENGINE: 'mystmd', DEPLOY_URL: NETLIFY_URL, CHANGED_FILES: TWO_LECTURES, LECTURES_DIR: 'lectures', STRIP_LECTURES_DIR: 'false', COMMIT_SHA: SHA },
+  },
+  {
+    // As change detection sets it from dp's myst.yml, in Pages mode.
+    name: 'cloudflare-mystmd-keyed-toc', action: 'preview-cloudflare',
+    env: { PROVIDER: 'cloudflare', ENGINE: 'mystmd', DEPLOY_URL: CLOUDFLARE_URL, COMMENT_KEY: 'dp', DEPLOYMENT_URL: 'https://1a2b3c4d.harness-project.pages.dev',
+      CHANGED_FILES: DP_MYSTMD_LISTED.map(([f]) => f).join('\n'), CHANGED_PAGES: DP_MYSTMD_LISTED.map(([, p]) => p).join('\n'),
+      LECTURES_DIR: 'lectures', TOC_FILE: DP_MYST, STRIP_LECTURES_DIR: 'false', COMMIT_SHA: SHA },
+  },
+];
+const MYSTMD_PENDING = [
+  {
+    // lectures/_toc.yml is at the head, and not looked for.
+    name: 'workers-pending-mystmd', action: 'preview-workers',
+    env: { ENGINE: 'mystmd', PREVIEW_STATE: 'pending', PREVIEW_ALIAS: 'pr-5', PREVIEW_SITE: 'harness-worker.harness-sub', LECTURES_DIR: 'lectures', COMMIT_SHA: SHA },
+    api: { files: TWO_FILES, contents: ['lectures/_toc.yml'] },
+  },
+  {
+    name: 'netlify-pending-mystmd-keyed-toc', action: 'preview-netlify',
+    env: { ENGINE: 'mystmd', PREVIEW_STATE: 'pending', PREVIEW_ALIAS: 'pr-5', PREVIEW_SITE: 'harness-site', COMMENT_KEY: 'dp', LECTURES_DIR: 'lectures', TOC_FILE: DP_MYST, COMMIT_SHA: SHA },
+    api: { files: TOC_PR_FILES, tocs: TOCS },
+  },
+];
+
 // preview-cloudflare's Workers mode (#402) posts preview-workers' comment,
 // marker and heading included, so that a caller moving from one to the other
 // keeps its comment: each of preview-workers' goldens again, run through
 // preview-cloudflare's steps in Workers mode, must render the same fixture.
+// engine: mystmd's too, so that Workers mode links each page at its slug.
 const workersMode = g => ({ ...g, name: `cloudflare-${g.name}`, fixture: g.name, action: 'preview-cloudflare', env: { PROVIDER: 'workers', ...g.env } });
-for (const list of [WORKERS, PENDING, KEYED, KEYED_PENDING]) {
+for (const list of [WORKERS, PENDING, KEYED, KEYED_PENDING, MYSTMD, MYSTMD_PENDING]) {
   list.push(...list.filter(g => g.action === 'preview-workers').map(workersMode));
 }
 
-const golden = name => [...GOLDEN, ...WORKERS, ...PENDING, ...KEYED, ...KEYED_PENDING].find(g => g.name === name);
+const golden = name => [...GOLDEN, ...WORKERS, ...PENDING, ...KEYED, ...KEYED_PENDING, ...MYSTMD, ...MYSTMD_PENDING].find(g => g.name === name);
 // A golden's body, from its fixture: its own name's, or the one it shares.
 const fixture = name => {
   const g = golden(name);
@@ -538,6 +582,7 @@ const CHECKS = [
     env: { ...WORKERS_DEPLOY, DEPLOY: 'false', ALIAS: '', ...WORKERS_NONE, ACCOUNT_SUBDOMAIN: 'harness-sub\r\n' }, rc: 1,
     out: /^::error::account-subdomain must be a single line, got 'harness-sub%0D%0A'\n?$/ },
   ...keyAndTocChecks(),
+  ...engineChecks(),
 ];
 // preview-cloudflare's Workers mode (#402) checks its inputs as
 // preview-workers does: each of preview-workers' cases again, on
@@ -549,16 +594,8 @@ CHECKS.push(...CHECKS.filter(t => t.action === 'preview-workers')
 // from a deploy with every other input set, and on a fork's run, which
 // deploys nothing but is checked all the same.
 function keyAndTocChecks() {
-  const base = {
-    'preview-netlify': [{ PLACEHOLDER: 'false', DEPLOY: 'true', SITE_NAME: '', ...NETLIFY_SET, BUILD_DIR: '_build/html', LECTURES_DIR: 'lectures' },
-      { PLACEHOLDER: 'false', DEPLOY: 'false', SITE_NAME: '', ...NETLIFY_NONE, LECTURES_DIR: 'lectures' }],
-    'preview-cloudflare': [{ MODE: 'pages', PLACEHOLDER: 'false', DEPLOY: 'true', ...CLOUDFLARE_SET, PROJECT_NAME: 'harness-project', BUILD_DIR: '_build/html', LECTURES_DIR: 'lectures' },
-      { MODE: 'pages', PLACEHOLDER: 'false', DEPLOY: 'false', ...CLOUDFLARE_NONE, PROJECT_NAME: 'harness-project', LECTURES_DIR: 'lectures' }],
-    'preview-workers': [{ ...WORKERS_DEPLOY, ...WORKERS_SET },
-      { ...WORKERS_DEPLOY, DEPLOY: 'false', ALIAS: '', ...WORKERS_NONE }],
-  };
   const cases = [];
-  for (const [action, [deploy, fork]] of Object.entries(base)) {
+  for (const [action, [deploy, fork]] of Object.entries(checkBases())) {
     const output = action === 'preview-workers' ? { output: WORKERS_OUTPUT } : {};
     const ok = (name, env) => cases.push({ name, action, env: { ...deploy, ...env }, rc: 0, out: 'quiet', ...output });
     const refused = (name, env, out, from = deploy) => cases.push({ name, action, env: { ...from, ...env }, rc: 1, out });
@@ -585,6 +622,44 @@ function keyAndTocChecks() {
   return cases;
 }
 
+// Each action's input check env for a deploy with every input set, and for a
+// fork's run, which deploys nothing but is checked all the same:
+// preview-cloudflare's in Pages mode, and its Workers mode's as
+// preview-workers' cases, which CHECKS repeats for it.
+function checkBases() {
+  return {
+    'preview-netlify': [{ PLACEHOLDER: 'false', DEPLOY: 'true', SITE_NAME: '', ...NETLIFY_SET, BUILD_DIR: '_build/html', LECTURES_DIR: 'lectures' },
+      { PLACEHOLDER: 'false', DEPLOY: 'false', SITE_NAME: '', ...NETLIFY_NONE, LECTURES_DIR: 'lectures' }],
+    'preview-cloudflare': [{ MODE: 'pages', PLACEHOLDER: 'false', DEPLOY: 'true', ...CLOUDFLARE_SET, PROJECT_NAME: 'harness-project', BUILD_DIR: '_build/html', LECTURES_DIR: 'lectures' },
+      { MODE: 'pages', PLACEHOLDER: 'false', DEPLOY: 'false', ...CLOUDFLARE_NONE, PROJECT_NAME: 'harness-project', LECTURES_DIR: 'lectures' }],
+    'preview-workers': [{ ...WORKERS_DEPLOY, ...WORKERS_SET },
+      { ...WORKERS_DEPLOY, DEPLOY: 'false', ALIAS: '', ...WORKERS_NONE }],
+  };
+}
+
+// engine's input check (#402), the same in each action: build-lectures'
+// values, and its messages for any other, on a deploy and on a fork's run.
+function engineChecks() {
+  const cases = [];
+  for (const [action, [deploy, fork]] of Object.entries(checkBases())) {
+    const output = action === 'preview-workers' ? { output: WORKERS_OUTPUT } : {};
+    for (const engine of ['jb1', 'mystmd', '']) {
+      cases.push({ name: `engine [${engine}]`, action, env: { ...deploy, ENGINE: engine }, rc: 0, out: 'quiet', ...output });
+    }
+    cases.push({ name: 'engine [myst]', action, env: { ...deploy, ENGINE: 'myst' }, rc: 1,
+      out: /^::error::engine must be jb1 or mystmd \(or empty, for jb1\), got 'myst': the engine is mystmd, and MyST is the markup it reads\n?$/ });
+    for (const engine of ['jb2', 'MYSTMD', 'sphinx', 'jb1 ']) {
+      cases.push({ name: `engine [${engine}]`, action, env: { ...deploy, ENGINE: engine }, rc: 1,
+        out: new RegExp(`^::error::engine must be jb1 or mystmd \\(or empty, for jb1\\), got '${engine}'\\n?$`) });
+    }
+    cases.push({ name: "a bad engine on a fork's run that deploys nothing", action, env: { ...fork, ENGINE: 'bogus' }, rc: 1,
+      out: /^::error::engine must be jb1 or mystmd \(or empty, for jb1\), got 'bogus'\n?$/ });
+    cases.push({ name: 'engine with a line break, refused and escaped', action, env: { ...deploy, ENGINE: 'mystmd\n::warning::injected' }, rc: 1,
+      out: /^::error::engine must be a single line, got 'mystmd%0A::warning::injected'\n?$/ });
+  }
+  return cases;
+}
+
 // What each action's steps must say, where the cases above take a value for
 // granted: the expressions behind the env that test cases fill in, and the
 // conditions that keep the placeholder from installing or deploying.
@@ -595,6 +670,7 @@ const WIRING = {
       PREVIEW_STATE: "${{ inputs.placeholder == 'true' && 'pending' || 'ready' }}",
       PREVIEW_ALIAS: '${{ steps.decide.outputs.alias }}',
       COMMENT_KEY: '${{ inputs.comment-key }}',
+      ENGINE: '${{ inputs.engine }}',
       TOC_FILE: '${{ inputs.toc-file }}',
       CHANGED_FILES: '${{ steps.detect-changes.outputs.changed-files }}',
       CHANGED_PAGES: '${{ steps.detect-changes.outputs.changed-pages }}',
@@ -604,6 +680,7 @@ const WIRING = {
     detect: {
       LECTURES_DIR: '${{ inputs.lectures-dir }}',
       TOC_FILE: '${{ inputs.toc-file }}',
+      ENGINE: '${{ inputs.engine }}',
     },
     if: {
       'detect-changes': "steps.decide.outputs.deploy == 'true' && inputs.placeholder != 'true' && inputs.lectures-dir != '' && github.event_name == 'pull_request'",
@@ -631,6 +708,7 @@ const WIRING = {
       HAVE_TOKEN: "${{ inputs.netlify-auth-token != '' }}", HAVE_SITE_ID: "${{ inputs.netlify-site-id != '' }}", HAVE_BUILD_DIR: "${{ inputs.build-dir != '' }}",
       BUILD_DIR: '${{ inputs.build-dir }}', LECTURES_DIR: '${{ inputs.lectures-dir }}',
       TOC_FILE: '${{ inputs.toc-file }}', COMMENT_KEY: '${{ inputs.comment-key }}',
+      ENGINE: '${{ inputs.engine }}',
     },
   },
   // Two modes (#402): each deploys from a step of its own, and the comment
@@ -659,6 +737,7 @@ const WIRING = {
       WORKER_NAME: '${{ inputs.worker-name }}', ACCOUNT_SUBDOMAIN: '${{ inputs.account-subdomain }}', PROJECT_NAME: '${{ inputs.project-name }}',
       DISPATCH_ALIAS: '${{ inputs.dispatch-alias }}', BUILD_DIR: '${{ inputs.build-dir }}', LECTURES_DIR: '${{ inputs.lectures-dir }}',
       TOC_FILE: '${{ inputs.toc-file }}', COMMENT_KEY: '${{ inputs.comment-key }}',
+      ENGINE: '${{ inputs.engine }}',
     },
     if: {
       mode: '',
@@ -682,6 +761,7 @@ const WIRING = {
       WORKER_NAME: '${{ inputs.worker-name }}', ACCOUNT_SUBDOMAIN: '${{ inputs.account-subdomain }}', DISPATCH_ALIAS: '${{ inputs.dispatch-alias }}',
       BUILD_DIR: '${{ inputs.build-dir }}', LECTURES_DIR: '${{ inputs.lectures-dir }}',
       TOC_FILE: '${{ inputs.toc-file }}', COMMENT_KEY: '${{ inputs.comment-key }}',
+      ENGINE: '${{ inputs.engine }}',
     },
   },
 };
@@ -819,6 +899,9 @@ async function runSteps(steps, action, values, comments, api = {}) {
     if (key === 'PREVIEW_COMMENT_SCRIPT') env[key] = found[1];
     // What its expression gives without placeholder: 'true' (WIRING).
     else if (key === 'PREVIEW_STATE' && !(key in values)) env[key] = 'ready';
+    // What inputs.engine gives when the step does not set it: the default
+    // the action.yml declares, which the wiring check pins to jb1.
+    else if (key === 'ENGINE' && !(key in values)) env[key] = s.defaults.engine ?? '';
     else if (EXPRESSION.test(String(value))) env[key] = values[key] ?? '';
     else env[key] = String(value);
   }
@@ -906,6 +989,9 @@ async function main() {
       for (const key of new Set([...Object.keys(outputs), ...Object.keys(s.outputs)])) {
         if (s.outputs[key] !== outputs[key]) problems.push(`output ${key}'s value is [${s.outputs[key]}], not [${outputs[key]}]`);
       }
+      // jb1 keeps every comment as it was, so a caller that sets no engine
+      // gets what it got before #402.
+      if (s.defaults.engine !== 'jb1') problems.push(`input engine's default is [${s.defaults.engine}], not [jb1]`);
       if (problems.length) throw new Error(problems.join('; '));
     });
   }
@@ -1044,10 +1130,13 @@ async function main() {
       files: ['a.md', 'lectures/a.md'], found: [['a.md', 'a'], ['lectures/a.md', 'lectures/a']] },
     { name: 'a toc at the root that names only a does not take lectures/a.md for it', tocFile: '_toc.yml', text: 'root: intro\nchapters:\n- file: a\n',
       files: ['lectures/a.md'], found: [] },
+    { name: 'with engine: mystmd, a page whose slug is empty is not listed, nor its file, so the two stay paired; a second one is -1, as mystmd numbers it', engine: 'mystmd', tocFile: 'lectures/myst.yml',
+      text: 'project:\n  toc:\n    - file: intro.md\n    - file: ___.md\n    - file: b.md\n    - file: 日本語.md\n    - file: index.md\n',
+      files: ['lectures/___.md', 'lectures/b.md', 'lectures/index.md', 'lectures/日本語.md'], found: [['lectures/b.md', 'b'], ['lectures/index.md', 'index-1'], ['lectures/日本語.md', '-1']] },
   ];
   for (const t of selectCases) {
     await check(`toc-file's choice: ${t.name}`, async () => {
-      const { found, problem } = script.tocSelect(t.files, { lecturesDir: 'lectures', tocFile: t.tocFile, text: t.text });
+      const { found, problem } = script.tocSelect(t.files, { lecturesDir: 'lectures', tocFile: t.tocFile, text: t.text, engine: t.engine });
       const got = (found || []).map(f => `${f.file}=${f.page}`).join(', ');
       const want = t.found.map(([f, p]) => `${f}=${p}`).join(', ');
       if (problem || got !== want) throw new Error(`chose [${got}]${problem ? ` (${problem})` : ''}, not [${want}]`);
@@ -1060,6 +1149,137 @@ async function main() {
     if (!error || !/COMMENT_KEY is \[dp -->\]/.test(error.message)) throw new Error(`expected an error naming COMMENT_KEY [dp -->], got [${error ? error.message : 'none'}]`);
     if (writes.length) throw new Error(`expected no write, got ${writes.length}`);
   });
+
+  // engine (#402). Empty is jb1, so every jb1 fixture renders as before with
+  // engine: '' as well as with its default, jb1, which the cases above run.
+  const jb1 = [...GOLDEN, ...WORKERS, ...PENDING, ...KEYED, ...KEYED_PENDING];
+  for (const g of jb1) {
+    await check(`${g.action}: with an empty engine, which is jb1, renders ${g.name}.md as before`, async () => {
+      const w = oneWrite(await runSteps(steps, g.action, { ...g.env, ENGINE: '' }, [], g.api));
+      if (w.body !== after(g.name)) throw new Error(difference(after(g.name), w.body));
+    });
+  }
+
+  for (const g of MYSTMD) {
+    await check(`${g.action}: with engine: mystmd, renders ${g.fixture || g.name}.md${g.fixture ? ` in ${providerOf(g)} mode` : ''}, after its marker`, async () => {
+      const result = await runGolden(g, []);
+      const w = oneWrite(result);
+      if (w.op !== 'create') throw new Error(`expected a new comment, got ${w.op} ${w.id}`);
+      if (w.body !== after(g.name)) throw new Error(difference(after(g.name), w.body));
+      if (result.calls.length) throw new Error(`the deploy's comment asked the API for [${result.calls.join(', ')}], which change detection gives it`);
+    });
+  }
+
+  for (const g of MYSTMD_PENDING) {
+    await check(`${g.action}: with engine: mystmd, the placeholder renders ${g.fixture || g.name}.md${g.fixture ? ` in ${providerOf(g)} mode` : ''}, after its marker`, async () => {
+      const w = oneWrite(await runGolden(g, []));
+      if (w.op !== 'create') throw new Error(`expected a new comment, got ${w.op} ${w.id}`);
+      if (w.body !== after(g.name)) throw new Error(difference(after(g.name), w.body));
+    });
+  }
+
+  await check('with engine: mystmd and no toc-file, the placeholder does not look for _toc.yml, which its links do not need', async () => {
+    const result = await runGolden(golden('workers-pending-mystmd'), []);
+    writesOf(result);
+    const asked = result.calls.filter(c => c.startsWith('getContent'));
+    if (asked.length) throw new Error(`it asked for [${asked.join(', ')}]`);
+  });
+
+  await check("with engine: mystmd, the placeholder lists what dp's myst.yml names, as preview-toc/dp-mystmd.tsv, each at its slug, with no warning", async () => {
+    const result = await runGolden(golden('netlify-pending-mystmd-keyed-toc'), []);
+    const w = oneWrite(result);
+    const listed = result.log.filter(l => l.startsWith('info: ✓ Changed: ')).map(l => l.slice('info: ✓ Changed: '.length));
+    const want = DP_MYSTMD_LISTED.map(([f]) => f);
+    if (listed.join('\n') !== want.join('\n')) throw new Error(`listed [${listed.join(', ')}], not [${want.join(', ')}]`);
+    const links = [...w.body.matchAll(/^- \[[^\]]*\]\((.*)\)$/gm)].map(m => m[1]);
+    const wantLinks = DP_MYSTMD_LISTED.map(([, page]) => `${NETLIFY_URL}/${page}/`);
+    if (links.join('\n') !== wantLinks.join('\n')) throw new Error(`linked [${links.join(', ')}], not [${wantLinks.join(', ')}]`);
+    if (result.log.some(l => l.startsWith('warning:'))) throw new Error(`a warning; log: [${result.log.join(' | ')}]`);
+  });
+
+  await check('with engine: mystmd, the placeholder, with a _toc.yml as toc-file: warns, and posts the comment with no lectures', async () => {
+    const g = golden('netlify-pending-mystmd-keyed-toc');
+    const result = await runSteps(steps, g.action, { ...g.env, TOC_FILE: DP_TOC }, [], g.api);
+    const w = oneWrite(result);
+    const warning = /^warning: toc-file sites\/dp\/_toc\.yml has no project\.toc, which engine: mystmd reads the pages from, so no changed lectures are listed$/;
+    if (!result.log.some(l => warning.test(l))) throw new Error(`no warning matching ${warning}; log: [${result.log.join(' | ')}]`);
+    if (w.body !== after('netlify-pending-keyed')) throw new Error(difference(after('netlify-pending-keyed'), w.body));
+  });
+
+  await check('an ENGINE the input check would refuse fails the step, and writes nothing', async () => {
+    const g = golden('netlify-mystmd');
+    const { writes, error } = await runSteps(steps, g.action, { ...g.env, ENGINE: 'myst' }, []);
+    if (!error || !/ENGINE is \[myst\]/.test(error.message)) throw new Error(`expected an error naming ENGINE [myst], got [${error ? error.message : 'none'}]`);
+    if (writes.length) throw new Error(`expected no write, got ${writes.length}`);
+  });
+
+  // A name with no slug, and without toc-file one whose slug is index: no
+  // link, and each other link beside its own file's name.
+  const linksOf = body => [...body.matchAll(/^- \[([^\]]*)\]\((.*)\)$/gm)].map(m => `${m[1]} ${m[2]}`);
+  const NO_SLUG = ['lectures/___.md', 'lectures/b.md', 'lectures/index.md', 'lectures/sub/index.md', 'lectures/01_index.md', 'lectures/日本語.md'];
+  const linkCases = [
+    { name: "the deploy's comment, without toc-file", golden: 'netlify-mystmd', env: { CHANGED_FILES: NO_SLUG.join('\n') },
+      want: [`b ${NETLIFY_URL}/b/`] },
+    { name: "the placeholder's, without toc-file", golden: 'workers-pending-mystmd',
+      api: { files: NO_SLUG.map(filename => ({ filename, status: 'modified' })) }, want: [`b ${WORKERS_URL}/b/`] },
+    { name: "the placeholder's, with a myst.yml as toc-file", golden: 'netlify-pending-mystmd-keyed-toc', env: { TOC_FILE: 'lectures/myst.yml' },
+      api: { files: NO_SLUG.map(filename => ({ filename, status: 'modified' })),
+        tocs: { 'lectures/myst.yml': 'project:\n  toc:\n    - file: intro.md\n    - file: ___.md\n    - file: b.md\n    - file: index.md\n    - file: 日本語.md\n' } },
+      want: [`b ${NETLIFY_URL}/b/`, `index ${NETLIFY_URL}/index-1/`, `日本語 ${NETLIFY_URL}/-1/`] },
+  ];
+  for (const t of linkCases) {
+    await check(`with engine: mystmd, ${t.name}: no link for a name with no slug, nor without toc-file for one whose slug is index`, async () => {
+      const g = golden(t.golden);
+      const w = oneWrite(await runSteps(steps, g.action, { ...g.env, ...t.env }, [], t.api || g.api));
+      const links = linksOf(w.body);
+      if (links.join('\n') !== t.want.join('\n')) throw new Error(`linked [${links.join(', ')}], not [${t.want.join(', ')}]`);
+    });
+  }
+
+  // The myst.yml reader, and the slugs from its toc, on their own, for what
+  // the fixtures above do not reach. build-mystmd checks the slugs against
+  // the pages a real mystmd build writes.
+  const mystReaderCases = [
+    { name: 'file entries in order, children included, and no title, url or pattern entry, nor a line commented out',
+      text: 'version: 1\nproject:\n  title: T\n  toc:\n    - file: intro.md\n    - title: Part\n      children:\n        - file: sub/b.md\n        # - file: off.md\n    - url: https://example.com\n    - pattern: extra/*.md\n    - file: "c.md"  # c\n',
+      want: { entries: ['intro.md', 'sub/b.md', 'c.md'], folders: false } },
+    { name: "list items at the key's own indent, CRLF line ends, project's other keys, and folders: true",
+      text: 'project:\r\n  downloads:\r\n  - file: d.md\r\n  toc:\r\n  - file: a.md\r\n  - file: b\r\n  exports:\r\n  - file: e.md\r\nsite:\r\n  options:\r\n    folders: true  # nested URLs\r\n',
+      want: { entries: ['a.md', 'b'], folders: true } },
+    { name: "folders only from site's options",
+      text: 'project:\n  toc:\n    - file: a.md\n  options:\n    folders: true\nsite:\n  folders: true\n  options:\n    folders: false\n',
+      want: { entries: ['a.md'], folders: false } },
+    { name: 'no project.toc, but a toc under site', text: 'project:\n  title: T\nsite:\n  toc:\n    - file: a.md\n', want: null },
+    { name: "a top-level toc before project, which is not project's",
+      text: 'toc:\n  - file: top.md\n  - file: other.md\nproject:\n  toc:\n    - file: a.md\n    - file: b.md\n', want: { entries: ['a.md', 'b.md'], folders: false } },
+    { name: "no project.toc, in dp's _toc.yml", text: tocText(DP_TOC), want: null },
+  ];
+  for (const t of mystReaderCases) {
+    await check(`the myst.yml reader: ${t.name}`, async () => {
+      const got = JSON.stringify(script.readMystToc(t.text));
+      if (got !== JSON.stringify(t.want)) throw new Error(`read ${got}, not ${JSON.stringify(t.want)}`);
+    });
+  }
+  const long = `${'a_'.repeat(30)}`;
+  const slugCases = [
+    { name: "the first page is the index, unlisted; a slug already given is numbered, index's included; the first page's name is not taken",
+      toc: { entries: ['intro.md', 'Mc_Call.md', 'sub/mc_call.md', 'index.md', 'sub/index.md', 'sub/intro.md', '01_x.md', '2024_y.md', '34567_z.md', 'r&d.md', 'os.egm.md'], folders: false },
+      want: [['Mc_Call', 'mc-call'], ['sub/mc_call', 'mc-call-1'], ['index', 'index-1'], ['sub/index', 'index-2'], ['sub/intro', 'intro'],
+        ['01_x', 'x'], ['2024_y', '2024-y'], ['34567_z', '34567-z'], ['r&d', 'r-and-d'], ['os.egm', 'os-egm']] },
+    { name: "with folders: true, each folder's slug before the page's, a folder's index at the folder, and none for a file outside the toc's folder",
+      toc: { entries: ['intro.md', 'Mc_Call.md', 'sub/mc_call.md', 'index.md', 'sub/index.md', 'sub/intro.md', '02_sub/a.md', '../out/a.md'], folders: true },
+      want: [['Mc_Call', 'mc-call'], ['sub/mc_call', 'sub/mc-call'], ['index', 'index-1'], ['sub/index', 'sub'], ['sub/intro', 'sub/intro'],
+        ['02_sub/a', 'sub/a'], ['../out/a', 'a']] },
+    { name: 'cut at 50 characters, then numbered',
+      toc: { entries: ['intro.md', `${long}x.md`, `${long}y.md`], folders: false },
+      want: [[`${long}x`, 'a-'.repeat(25)], [`${long}y`, `${'a-'.repeat(25)}-1`]] },
+  ];
+  for (const t of slugCases) {
+    await check(`mystmd's slugs: ${t.name}`, async () => {
+      const got = JSON.stringify([...script.mystLinks(t.toc)]);
+      if (got !== JSON.stringify(t.want)) throw new Error(`gave ${got}, not ${JSON.stringify(t.want)}`);
+    });
+  }
 
   const lookup = lookupCases();
   for (const t of lookup) {
@@ -1104,6 +1324,7 @@ async function main() {
 
   const want = 3 + CHECKS.length + GOLDEN.length + WORKERS.length + PENDING.length + 3
     + KEYED.length + KEYED_PENDING.length + 2 + tocProblems.length + 1 + readerCases.length + selectCases.length + 1
+    + jb1.length + MYSTMD.length + MYSTMD_PENDING.length + 4 + linkCases.length + mystReaderCases.length + slugCases.length
     + lookup.length + 3;
   if (n !== want) {
     console.log(`::error::expected ${want} cases, ran ${n}`);
@@ -1114,7 +1335,7 @@ async function main() {
 }
 
 // For rendering the fixtures with an older action.yml's steps.
-module.exports = { GOLDEN, WORKERS, PENDING, KEYED, KEYED_PENDING, runSteps };
+module.exports = { GOLDEN, WORKERS, PENDING, KEYED, KEYED_PENDING, MYSTMD, MYSTMD_PENDING, runSteps };
 
 if (require.main === module) {
   main().catch(e => {

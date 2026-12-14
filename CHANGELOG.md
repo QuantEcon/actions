@@ -25,6 +25,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `not_found_handling: 404-page`, through a new `--404-page` option of
   `scripts/write-wrangler-config.js`, whose default, the config `deploy-cloudflare` deploys with,
   is unchanged. Both modes put the pinned wrangler on the job's `PATH`, as Pages mode did. (#402)
+- **`preview-netlify`, `preview-cloudflare`, `preview-workers`**: an `engine` input, named after
+  `build-lectures`' and taking its values, so a caller passes the same one to both. `jb1`, the
+  default, keeps every comment as it was, byte for byte: each changed lecture links to
+  `<page>.html`, and `toc-file` reads a Jupyter Book `_toc.yml`. `mystmd` links each changed
+  lecture at the slug mystmd gives its page, as `<deploy-url>/<slug>/`, in the deploy's comment and
+  the placeholder's, and reads `toc-file` as the site's `myst.yml`, whose `project.toc` lists the
+  pages. The slug is worked out as mystmd 1.13.0 does: the file's name with a leading number taken
+  off, `&` as `and`, lower-cased, each run of characters other than `a` to `z`, `0` to `9` and `-`,
+  accented and non-Latin letters among them, as one `-`, and cut at 50 characters; with `toc-file`,
+  also with each folder before it when the site sets `folders: true`, and numbered when a page
+  before it in the toc has the same slug, or `index`, the first page's. Without `toc-file` the slug
+  is the file name's alone, and a file whose slug is `index` gets no link, since mystmd serves the
+  first page at the site's root. A page whose slug is empty, from a name with none of `a` to `z`
+  and `0` to `9`, gets no link, as mystmd writes no page for it. An empty `engine` is `jb1`, and
+  any other value fails the job before anything runs, on every event, with `build-lectures`'
+  message. The harness's `build-mystmd` job builds a site with a page for each rule with mystmd
+  1.13.0, with and without `folders: true`, and checks that every page is where the comment links
+  it. Not breaking. (#402, #404)
 
 ### Changed
 - **Docs and templates**: `preview-cloudflare`'s chapter leads with setting up a Worker, and Pages
