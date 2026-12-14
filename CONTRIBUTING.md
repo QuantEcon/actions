@@ -134,9 +134,11 @@ The gate does not reach:
 - a preview action's pull-request half: the `pr-<N>` alias, change detection and the comment.
   Stage it with a PR from a branch of the canary repository itself (the preview actions skip
   fork PRs) with every `quantecon/actions/...@v0` in its `ci.yml` changed to `@vX.Y.Z`;
-- `setup-environment` outside a container, `setup-latex`, `deploy-cloudflare` and
-  `preview-workers`, since the gate builds in a container and deploys to no Worker. Stage them
-  with a throwaway workflow on a canary branch, or for `preview-workers` a canary PR as above;
+- `setup-environment` outside a container, `setup-latex`, `deploy-cloudflare`, `preview-workers`
+  and `preview-cloudflare`'s Workers mode, since the gate builds in a container, and deploys
+  `preview-cloudflare` in Pages mode alone, to no Worker. Stage them with a throwaway workflow on
+  a canary branch, or for a Workers preview a canary PR as above, placeholder and deploy both,
+  with a page the site does not have answering the site's `404.html` and a 404;
 - `build-lectures` with `engine: mystmd`. The gate, the canary's `ci.yml`, `cache.yml` and
   `publish.yml`, and the lecture matrix all build with `jb1`, and the canary's sources hold no
   `myst.yml`, so there is no canary build to stage it on. The action harness's

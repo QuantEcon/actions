@@ -19,21 +19,23 @@ Netlify's dashboard calls a site a *project*. The action's input and secret keep
 Use it in a job of its own that deploys a pull request's build, as [`ci.yml`](https://github.com/QuantEcon/actions/blob/main/templates/ci.yml) does: the build job runs [`build-lectures`](build-lectures.md) and uploads the site as an artifact, and the deploy job downloads it and runs this action. Building runs notebook code, which can reach anything the job holds, so only the deploy job should hold the Netlify token: see [A build job and a deploy job](#a-build-job-and-a-deploy-job). The action also works as a step after `build-lectures` in the same job, as it always has.
 
 - **Not to publish the site.** [`publish-gh-pages`](publish-gh-pages.md) publishes to GitHub Pages, and [`deploy-cloudflare`](deploy-cloudflare.md) publishes a site that only members may see.
-- **Or on Cloudflare.** [`preview-cloudflare`](preview-cloudflare.md) does the same on Cloudflare Pages. The table below compares the two.
+- **Or on Cloudflare.** [`preview-cloudflare`](preview-cloudflare.md) does the same on a Cloudflare Worker, or on a Cloudflare Pages project, its legacy mode. The table below compares them.
 - **To check the preview outside a pull request**, from a scheduled or dispatched run, set `dispatch-alias`: see [Outside a pull request](#outside-a-pull-request).
 
 ### Netlify or Cloudflare?
 
-| | `preview-netlify` | `preview-cloudflare` |
-|---|---|---|
-| Preview URL | `https://pr-<number>--<site>.netlify.app` | `https://pr-<number>.<project-name>.pages.dev` |
-| A URL for each push | not reported, though Netlify keeps one for each deploy | yes, in `deployment-url` and in the comment |
-| Repository secrets | `NETLIFY_AUTH_TOKEN`, `NETLIFY_SITE_ID` | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` |
-| Other inputs it needs | none, and `netlify-site-name` for a placeholder | `project-name` |
-| CLI, installed each run | `netlify-cli`, which needs Node 22.13 or later | `wrangler`, which needs Node 22.12 or later |
-| In `ci.yml` | the `deploy` job's preview step | a commented alternative |
+| | `preview-netlify` | `preview-cloudflare`, Workers mode | `preview-cloudflare`, Pages mode (legacy) |
+|---|---|---|---|
+| Deploys to | a Netlify site | a Cloudflare Worker, as a new version that production never serves | a Cloudflare Pages project, on a preview branch |
+| Preview URL | `https://pr-<number>--<site>.netlify.app` | `https://pr-<number>-<worker-name>.<account-subdomain>.workers.dev` | `https://pr-<number>.<project-name>.pages.dev` |
+| A URL for each push | not reported, though Netlify keeps one for each deploy | yes, in `deployment-url` and in the comment | yes, in `deployment-url` and in the comment |
+| A page the site does not have | Netlify's 404, or the site's `404.html` | the site's `404.html`, with a 404 | the site's `404.html`, with a 404; with none, the home page |
+| Repository secrets | `NETLIFY_AUTH_TOKEN`, `NETLIFY_SITE_ID` | `CLOUDFLARE_WORKERS_TOKEN`, for that one Worker, and `CLOUDFLARE_ACCOUNT_ID` | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` |
+| Other inputs it needs | none, and `netlify-site-name` for a placeholder | `worker-name`, `account-subdomain` | `project-name` |
+| CLI, installed each run | `netlify-cli`, which needs Node 22.13 or later | `wrangler`, which needs Node 22.12 or later | `wrangler`, which needs Node 22.12 or later |
+| In `ci.yml` | the `deploy` job's preview step | a commented alternative | a commented alternative, marked legacy |
 
-Both deploy the files `build-lectures` built, with no build on the provider's side, and neither needs the provider to be linked to the repository. For what each provider's plans allow, see its pricing page.
+Each deploys the files `build-lectures` built, with no build on the provider's side, and none needs the provider to be linked to the repository. A new Cloudflare preview uses Workers mode; Pages mode is for a repository that previews on Pages already. For what each provider's plans allow, see its pricing page.
 
 ## Requirements
 

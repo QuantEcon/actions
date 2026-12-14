@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`preview-cloudflare`**: Workers mode, which previews a pull request on an existing Cloudflare
+  Worker as `preview-workers` does, and a `platform` input. The mode follows the names the call
+  gives. `worker-name` and `account-subdomain` upload the site as a new version of the Worker with
+  `wrangler versions upload --preview-alias pr-<number>`, at
+  `https://pr-<number>-<worker-name>.<account-subdomain>.workers.dev`, with `preview-workers`'
+  input rules, URL check and comment, whose heading and hidden marker it keeps, so that a caller
+  moving from `preview-workers` changes only its `uses:` line. `project-name` deploys to a Pages
+  project as before, in Pages mode, now the legacy one, which prints a notice saying so. Every
+  current caller gives `project-name`, and stays on Pages with nothing to change. `platform`,
+  empty by default, or `workers` or `pages`, must agree with the names when it is given. A
+  `platform` that disagrees, a call that gives `project-name` and a Workers input, or none of the
+  three, or one Workers input without the other, fails the job before anything runs, with an
+  error that says what to change. A Workers preview answers a path the site does not have with
+  the site's `404.html` and a 404 status: the config written for a preview sets
+  `not_found_handling: 404-page`, through a new `--404-page` option of
+  `scripts/write-wrangler-config.js`, whose default, the config `deploy-cloudflare` deploys with,
+  is unchanged. Both modes put the pinned wrangler on the job's `PATH`, as Pages mode did. (#402)
+
+### Changed
+- **Docs and templates**: `preview-cloudflare`'s chapter leads with setting up a Worker, and Pages
+  mode has a "Legacy: Cloudflare Pages" section. `templates/ci.yml`'s commented Cloudflare Workers
+  steps call `preview-cloudflare`, and its Cloudflare Pages steps are marked legacy; the live
+  preview step stays `preview-netlify`. `preview-netlify`'s "Netlify or Cloudflare?" table and
+  getting-started's preview rows give Workers mode, and `preview-workers`' chapter says that it is
+  deprecated. (#402)
+
+### Deprecated
+- **`preview-workers`**: `preview-cloudflare`'s Workers mode replaces it. It runs as before, and
+  its first step warns that it is deprecated. A later release removes it, once nothing calls it,
+  and that removal will be ⚠️ **BREAKING**. To move, change the step's `uses:` from
+  `quantecon/actions/preview-workers@v0` to `quantecon/actions/preview-cloudflare@v0` and keep its
+  inputs. The pull request comment stays the same, and a page the site does not have answers with
+  the site's `404.html` and a 404 status. (#402)
+
 ## [0.24.1] - 2026-12-10
 
 ### Changed

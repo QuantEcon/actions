@@ -2,6 +2,9 @@
 
 > This describes `main`. For the version you pin, open the manual at that tag. Changes not yet released are under `[Unreleased]` in the [CHANGELOG](https://github.com/QuantEcon/actions/blob/main/CHANGELOG.md).
 
+> [!WARNING]
+> **`preview-workers` is deprecated.** [`preview-cloudflare`](preview-cloudflare.md)'s Workers mode replaces it, and a later release removes this action. To move, change the step's `uses:` to `quantecon/actions/preview-cloudflare@v0` and keep its inputs: they are the same, and so is the pull request comment, which `preview-cloudflare` goes on updating. The one difference is a missing page, which `preview-cloudflare` answers with the site's `404.html` and a 404 status. Until it is removed, this action runs as before, and warns in each run's log that it is deprecated.
+
 Uploads a pull request's built site to an existing Cloudflare Worker as a preview: a new version of the Worker, with the alias `pr-<number>` pointed at it, so the preview's URL, `https://pr-<number>-<worker-name>.<account-subdomain>.workers.dev`, stays the same for every push to the pull request. Each version also gets a URL of its own, which goes on showing that one push. The upload never changes what the Worker serves in production. The action then posts one comment on the pull request, and updates it on each later push, with:
 
 - the preview URL and the commit it shows;
@@ -14,9 +17,9 @@ It deploys on `pull_request` events, and skips pull requests from forks and from
 
 ## When to use it
 
-Use it in a job of its own that deploys a pull request's build, in place of the Netlify step in [`ci.yml`](https://github.com/QuantEcon/actions/blob/main/templates/ci.yml)'s `deploy` job, which carries this step as a comment. The build job runs [`build-lectures`](build-lectures.md) and uploads the site as an artifact, and the deploy job downloads it and runs this action, so that only the deploy job, which runs no notebook code, holds the Cloudflare token: see [A build job and a deploy job](#a-build-job-and-a-deploy-job).
+Use [`preview-cloudflare`](preview-cloudflare.md) instead, in Workers mode, which does the same. This action is deprecated, and stays only for workflows that call it already. It runs in a job of its own that deploys a pull request's build, in place of the Netlify step in [`ci.yml`](https://github.com/QuantEcon/actions/blob/main/templates/ci.yml)'s `deploy` job. The build job runs [`build-lectures`](build-lectures.md) and uploads the site as an artifact, and the deploy job downloads it and runs this action, so that only the deploy job, which runs no notebook code, holds the Cloudflare token: see [A build job and a deploy job](#a-build-job-and-a-deploy-job).
 
-- **Or on Cloudflare Pages, or Netlify.** [`preview-cloudflare`](preview-cloudflare.md) does the same on a Cloudflare Pages project, and [`preview-netlify`](preview-netlify.md) on Netlify, which is the one `ci.yml` uses. The three post the same comment, each with its own heading, and decide whether to deploy by the same rules.
+- **Or on Netlify.** [`preview-netlify`](preview-netlify.md) does the same on Netlify, and is the one `ci.yml` uses. The preview actions post the same comment, each with its own heading, and decide whether to deploy by the same rules.
 - **Not to publish the site.** [`publish-gh-pages`](publish-gh-pages.md) publishes to GitHub Pages, and [`deploy-cloudflare`](deploy-cloudflare.md) publishes a site to a Worker's production URL, checking who can see it. This action never deploys to production.
 - **To check the preview outside a pull request**, from a scheduled or dispatched run, set `dispatch-alias`: see [Outside a pull request](#outside-a-pull-request).
 
@@ -212,9 +215,11 @@ The comment is headed `## ☁️ Cloudflare Workers Preview Ready! (dp)`, and li
 
 ### In the templates
 
-[`ci.yml`](https://github.com/QuantEcon/actions/blob/main/templates/ci.yml) carries this action as a commented alternative to the `preview-netlify` step in its `deploy` job, and in its `placeholder` job. To use it, replace each of those steps with the comment's, set `worker-name` and `account-subdomain` in both, and add the two secrets. The `build` job stays as it is.
+[`ci.yml`](https://github.com/QuantEcon/actions/blob/main/templates/ci.yml) carries [`preview-cloudflare`](preview-cloudflare.md#in-the-templates) in Workers mode as a commented alternative to the `preview-netlify` step, with the inputs this action takes, and no longer carries this action.
 
 ## Behaviour
+
+Its first step prints a warning that the action is deprecated, and that `preview-cloudflare`'s Workers mode replaces it. Then it runs as `preview-cloudflare` does in Workers mode, apart from a missing page:
 
 1. **Whether to deploy.** The action decides first, by the same rules as [preview-netlify](preview-netlify.md#behaviour), and every later step follows the decision. It deploys a pull request from this repository to the alias `pr-<number>`, and a `workflow_dispatch` or `schedule` run with `dispatch-alias` set to the alias that input names; anything else, such as a pull request from a fork, any run by Dependabot, a `push` or a `pull_request_target`, deploys nothing. A run that deploys nothing stops here: it installs nothing, sets `deployed` to `'false'`, passes, and says why in a notice, such as `No Cloudflare Workers preview deployed: pull requests from forks get no secrets.` On `pull_request_target` the message is a warning, because of [Security](#security).
 2. **The inputs.** On every event, `worker-name` must be a hostname label, `account-subdomain` must give one, a `dispatch-alias` must fit in one hostname label with the Worker's name, and `comment-key` and `toc-file` must have their forms, so that a mistake shows on the next pull request. For a run that will deploy, `pr-<number>` must fit too, and a deploy needs `cloudflare-api-token`, `cloudflare-account-id` and `build-dir`. Each refusal fails the job before anything is installed.
@@ -234,7 +239,7 @@ The comment is headed `## ☁️ Cloudflare Workers Preview Ready! (dp)`, and li
    - no record at all: `deploy-url` is set unchecked, `deployment-url` is empty, and the step warns.
 
    Outside a pull request, the preview's URL also goes in a notice, on the run's summary page.
-7. **The comment**, on a pull request only. The action finds its own comment among all of the pull request's comments, and updates it, as [preview-netlify](preview-netlify.md#behaviour) does; if it has none, it posts a new one. Its own is a comment by `github-actions[bot]` that starts with the hidden line `<!-- quantecon-preview:workers -->`, or with `## ☁️ Cloudflare Workers Preview Ready!`. It never edits anyone else's comment, nor `preview-cloudflare`'s, so a repository moving from Pages to Workers keeps its Pages comment on its open pull requests beside the new one. Under Build Info, a "This deployment" line gives `deployment-url`, when there is one. With `comment-key`, both headings end with ` (<key>)`, the hidden line is `<!-- quantecon-preview:workers:<key> -->`, and only a comment that starts with it is the action's own, as in preview-netlify's.
+7. **The comment**, on a pull request only. The action finds its own comment among all of the pull request's comments, and updates it, as [preview-netlify](preview-netlify.md#behaviour) does; if it has none, it posts a new one. Its own is a comment by `github-actions[bot]` that starts with the hidden line `<!-- quantecon-preview:workers -->`, or with `## ☁️ Cloudflare Workers Preview Ready!`. `preview-cloudflare`'s Workers mode posts the same comment, and takes over this one. It never edits anyone else's comment, nor `preview-cloudflare`'s in Pages mode, so a repository moving from Pages to Workers keeps its Pages comment on its open pull requests beside the new one. Under Build Info, a "This deployment" line gives `deployment-url`, when there is one. With `comment-key`, both headings end with ` (<key>)`, the hidden line is `<!-- quantecon-preview:workers:<key> -->`, and only a comment that starts with it is the action's own, as in preview-netlify's.
 8. **With `placeholder: 'true'`**, the action decides, checks its inputs, installs nothing, uploads nothing and posts the pending comment, as [preview-netlify](preview-netlify.md#behaviour) does. Its preview URL is the one step 6 builds. It has no "This deployment" line, since there is no version yet.
 
 To know whether a preview was deployed, check `deployed`. A scheduled or dispatched check should fail unless it is `'true'`, as in [Outside a pull request](#outside-a-pull-request): otherwise a run that deployed nothing, because `dispatch-alias` was left out, say, passes having tested nothing.
