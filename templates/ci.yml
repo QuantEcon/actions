@@ -92,6 +92,8 @@ jobs:
           placeholder: 'true'
           netlify-site-name: 'my-lecture-site'   # Your site's name: <name>.netlify.app
           lectures-dir: 'lectures'
+          # engine: 'mystmd'                     # As the deploy step's
+          # toc-file: 'lectures/myst.yml'
 
       # ─── Cloudflare Pages Alternative ────────────────────────────
       # With the deploy job's Cloudflare step, replace the step above with:
@@ -272,6 +274,11 @@ jobs:
           netlify-site-id: ${{ secrets.NETLIFY_SITE_ID }}
           build-dir: '_build/html'
           lectures-dir: 'lectures'   # Change detection for PR comment links
+          # A site that build-lectures builds with engine: 'mystmd' gives the
+          # same engine here, so the links are its pages' slugs, and its
+          # myst.yml as toc-file, for a slug that needs the site's toc:
+          # engine: 'mystmd'
+          # toc-file: 'lectures/myst.yml'
 
       # ─── Cloudflare Pages Alternative ────────────────────────────
       # Replace the Netlify step above with this to use Cloudflare Pages.

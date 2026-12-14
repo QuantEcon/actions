@@ -1,0 +1,30 @@
+# The harness's slug check (#402). build-mystmd builds this site with
+# engine: mystmd twice, as it is and with folders: true, and checks that each
+# page is where scripts/preview-comment.cjs links it. Each name is there for
+# one of mystmd's slug rules, which the comment beside it gives.
+version: 1
+project:
+  title: Slug Check
+  toc:
+    - file: intro.md                  # the first page, the site's index
+    - file: McCall_Model.md           # lower case, and _ as -
+    - file: 01_numbered.md            # a leading number taken off
+    - file: 19th_century.md           # even one that starts a word
+    - file: 2024_review.md            # but not a year
+    - file: os.egm.md                 # . as -
+    - file: r&d.md                    # & as and
+    - file: a_lecture_name_long_enough_to_pass_the_fifty_char_x_limit.md  # cut at 50, after a -
+    - file: a_lecture_name_long_enough_to_pass_the_fifty_char_y_limit.md  # the same cut, numbered
+    - file: index.md                  # index, the first page's slug, numbered
+    - title: A Part
+      children:
+        - file: part/mccall_model.md  # mccall-model again: numbered, or in its folder
+        - file: part/index.md         # index again, or its folder's own page
+        - file: part/intro.md         # the first page's name, which it does not take
+        - file: 03_part/notes.md      # a folder's leading number taken off too
+site:
+  # The harness puts a pinned copy in _build/templates before the build, so
+  # myst fetches nothing.
+  template: book-theme
+  options:
+    folders: false

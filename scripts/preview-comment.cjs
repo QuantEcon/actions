@@ -59,6 +59,13 @@ const BOT_LOGIN = 'github-actions[bot]';
 const KEY_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const KEY_MAX = 28;
 
+// The step's ENGINE, the action's engine input (#402): what builds the site,
+// named and valued as build-lectures' engine input, since that decides where
+// each page is served. jb1, Jupyter Book 1, serves a page at <page>.html, and
+// mystmd at the slug it gives the page, as <slug>/. Empty is jb1, as it is
+// for build-lectures.
+const ENGINES = ['jb1', 'mystmd'];
+
 // The comment's first line. GitHub does not render it, and the action finds
 // its comment again by it. A comment-key makes it the key's own, so several
 // previews on one provider each keep a comment on the pull request.
@@ -77,25 +84,9 @@ function commitLink({ owner, repo, commitSha }) {
   return `https://github.com/${owner}/${repo}/commit/${commitSha}`;
 }
 
-// The comment's body: the marker, then the comment. A ready one is exactly as
-// the actions rendered it before the marker was added. A pending one has the
-// pending heading, and says what its links show until the deploy. A
-// comment-key is in the marker and both headings, and with toc-file each link
-// is a page the toc names, from changedPages.
-function render({ provider, commentKey = '', pending = false, deployUrl, deploymentUrl, changedFiles, changedPages = '', lecturesDir, tocFile = '', stripLecturesDir, commitSha, owner, repo, workflow, runId }) {
-  const shortSha = commitSha.substring(0, 7);
-  const commitUrl = commitLink({ owner, repo, commitSha });
-  const { heading, pendingHeading } = headings(provider, commentKey);
-
-  let comment = `${marker(provider, commentKey)}\n`;
-  comment += `${pending ? pendingHeading : heading}\n\n`;
-  comment += `**Preview URL:** ${deployUrl}\n\n`;
-  comment += `**Commit:** [\`${shortSha}\`](${commitUrl})\n\n`;
-  if (pending) {
-    comment += `This commit is still building. Until its deploy finishes, these links show the last push that was deployed, or nothing if none has been yet. This comment is updated then; if the build fails, the workflow run below says why.\n\n`;
-  }
-
-  // Add direct links to changed lecture pages
+// jb1's links to the changed lectures, each `[name](url)`: the page at
+// <page>.html.
+function jb1Links({ deployUrl, changedFiles, changedPages, lecturesDir, tocFile, stripLecturesDir }) {
   let pages = [];
   if (tocFile && lecturesDir) {
     // The toc's pages, which change detection matched to the files.
@@ -111,12 +102,51 @@ function render({ provider, commentKey = '', pending = false, deployUrl, deploym
       return cleanFile.replace('.md', '');
     });
   }
-  if (pages.length > 0) {
+  return pages.map(filePath => ({
+    name: filePath.split('/').pop(),  // Just filename for display
+    url: `${deployUrl}/${filePath}.html`,
+  }));
+}
+
+// mystmd's links to the changed lectures: each file's name, linked at its
+// page's slug as <slug>/, the folder mystmd writes the page's index.html in.
+// With toc-file, change detection has worked each slug out from the toc, as
+// changedPages, beside its file in changedFiles. Without one, the slug is the
+// file name's alone, which mystmd gives a page unless the site sets
+// folders: true or another page's name gives the same slug first.
+function mystmdLinks({ deployUrl, changedFiles, changedPages, lecturesDir, tocFile }) {
+  if (!lecturesDir) return [];
+  const lines = text => (text || '').split('\n').map(l => l.trim()).filter(l => l);
+  const name = file => path.posix.basename(file).replace(/\.md$/, '');
+  const files = lines(changedFiles);
+  const urls = tocFile ? lines(changedPages) : files.map(f => slugToUrl(createSlug(name(f))));
+  return urls.map((u, i) => ({ name: i < files.length ? name(files[i]) : u.split('/').pop(), url: `${deployUrl}/${u}/` }));
+}
+
+// The comment's body: the marker, then the comment. A ready one is exactly as
+// the actions rendered it before the marker was added. A pending one has the
+// pending heading, and says what its links show until the deploy. A
+// comment-key is in the marker and both headings, and with toc-file each link
+// is a page the toc names, from changedPages. The engine decides each link.
+function render({ provider, engine = 'jb1', commentKey = '', pending = false, deployUrl, deploymentUrl, changedFiles, changedPages = '', lecturesDir, tocFile = '', stripLecturesDir, commitSha, owner, repo, workflow, runId }) {
+  const shortSha = commitSha.substring(0, 7);
+  const commitUrl = commitLink({ owner, repo, commitSha });
+  const { heading, pendingHeading } = headings(provider, commentKey);
+
+  let comment = `${marker(provider, commentKey)}\n`;
+  comment += `${pending ? pendingHeading : heading}\n\n`;
+  comment += `**Preview URL:** ${deployUrl}\n\n`;
+  comment += `**Commit:** [\`${shortSha}\`](${commitUrl})\n\n`;
+  if (pending) {
+    comment += `This commit is still building. Until its deploy finishes, these links show the last push that was deployed, or nothing if none has been yet. This comment is updated then; if the build fails, the workflow run below says why.\n\n`;
+  }
+
+  // Add direct links to changed lecture pages
+  const links = (engine === 'mystmd' ? mystmdLinks : jb1Links)({ deployUrl, changedFiles, changedPages, lecturesDir, tocFile, stripLecturesDir });
+  if (links.length > 0) {
     comment += `### 📚 Changed Lectures\n\n`;
-    for (const filePath of pages) {
-      const displayName = filePath.split('/').pop();  // Just filename for display
-      const pageUrl = `${deployUrl}/${filePath}.html`;
-      comment += `- [${displayName}](${pageUrl})\n`;
+    for (const { name, url } of links) {
+      comment += `- [${name}](${url})\n`;
     }
     comment += '\n';
   }
@@ -186,20 +216,134 @@ function readToc(text) {
   return { root, pages: pages.filter(p => p !== root) };
 }
 
+// A myst.yml's table of contents, for toc-file with engine: mystmd (#402):
+// every `file:` entry under `project:`'s `toc:`, in order, its children's
+// included, with what readToc takes off a value but its `.md`, and whether
+// `site:`'s `options:` sets `folders: true`. Null when there is no
+// project.toc. It reads the YAML block form a line at a time, by indentation,
+// as readToc does and for the same reason: so a `file:` under `downloads:`,
+// say, is not taken for a page. Not read, as in readToc: a `pattern:` or
+// `url:` entry, a line commented out, the one-line `[...]` and `{...}` forms,
+// and a toc or option that a myst.yml takes from another by `extends:`.
+function readMystToc(text) {
+  const lines = text.split(/\r?\n/)
+    .map(line => ({ indent: line.match(/^ */)[0].length, text: line.trim() }))
+    .filter(l => l.text && !l.text.startsWith('#'));
+  // In lines[from, to), the key `key` at the indent of lines[from], with its
+  // value on the line and the lines after it that belong to it: those
+  // indented further, and a list's `-` items at the key's own indent.
+  const find = (from, to, key) => {
+    if (from >= to) return null;
+    const indent = lines[from].indent;
+    for (let i = from; i < to; i++) {
+      if (lines[i].indent !== indent) continue;
+      const m = lines[i].text.match(/^([^\s:#'"][^:#]*?)\s*:(?:\s+(.*))?$/);
+      if (!m || m[1] !== key) continue;
+      let end = i + 1;
+      while (end < to && (lines[end].indent > indent || (lines[end].indent === indent && /^-(\s|$)/.test(lines[end].text)))) end++;
+      return { value: (m[2] || '').replace(/\s+#.*$/, '').trim(), from: i + 1, to: end };
+    }
+    return null;
+  };
+  const project = find(0, lines.length, 'project');
+  const toc = project && find(project.from, project.to, 'toc');
+  if (!toc) return null;
+  const entries = [];
+  for (const { text: line } of lines.slice(toc.from, toc.to)) {
+    const m = line.match(/^(?:-\s+)?file\s*:\s*(.*)$/);
+    if (!m) continue;
+    let value = m[1].replace(/\s+#.*$/, '').trim();
+    const quoted = value.match(/^(['"])(.*)\1$/);
+    if (quoted) value = quoted[2];
+    if (value) entries.push(value);
+  }
+  const site = find(0, lines.length, 'site');
+  const options = site && find(site.from, site.to, 'options');
+  const folders = options && find(options.from, options.to, 'folders');
+  return { entries, folders: !!folders && /^(true|True|TRUE)$/.test(folders.value) };
+}
+
+// mystmd's slug for a page, as mystmd 1.13.0 works it out (#402): myst-cli's
+// createSlug, fileInfo and slugToUrl, which build-mystmd checks against the
+// pages a real build writes. From the file's name, without its extension:
+// a leading number such as `01_` is taken off, unless the name starts with a
+// year or five digits; `&` becomes `and`; the name is lower-cased; each run
+// of characters other than a-z, 0-9 and `-` becomes one `-`, with none left
+// at either end; and the slug is cut at 50 characters.
+function createSlug(name) {
+  let s = name;
+  if (!/^[12][0-9]{3}/.test(s) && !/^[0-9]{5}/.test(s)) s = s.replace(/^[0-9_.-]+/, '') || s;
+  s = `¶${s.replace(/&/g, '¶and¶')}`.toLowerCase().replace(/[^a-z0-9-]+/g, '¶').slice(1).replace(/¶/g, '-');
+  s = s.replace(/-+/g, '-');
+  if (s.startsWith('-')) s = s.slice(1);
+  if (s.endsWith('-')) s = s.slice(0, -1);
+  return s.slice(0, 50);
+}
+
+// A page's place in the site, from its slug: a folder's own page, `.index`,
+// is the folder, and each `.` a `/`.
+function slugToUrl(slug) {
+  return slug.replace(/\.index$/, '').replace(/\./g, '/');
+}
+
+// Each page a myst.yml's toc names, other than its first, the site's index,
+// and its link: the path the page is served at, from its slug. A slug is the
+// file name's, and with `folders: true` each folder's slug before it, joined
+// by `.`, except for a file outside the toc's folder. A slug already given,
+// to a page before it in the toc or `index` to the first, gets `-1`, then
+// `-2`. A folder's own page, `<folder>/index.md`, has the slug
+// `<folder>.index`, numbered on `<folder>`. The counts are a plain object, as
+// mystmd's are. Every page is taken to exist, as mystmd's build needs.
+function mystLinks({ entries, folders }) {
+  const key = entry => path.posix.normalize(entry).replace(/\.md$/, '');
+  const counts = { index: 1 };
+  const links = new Map();
+  for (const entry of entries.slice(1)) {
+    const file = path.posix.normalize(entry);
+    const base = path.posix.basename(file);
+    const ext = ['.md', '.ipynb', '.tex', '.myst.json'].find(e => base.endsWith(e));
+    let slug = createSlug(ext ? base.slice(0, -ext.length) : base);
+    const dir = path.posix.dirname(file);
+    const parts = dir === '.' ? [] : dir.split('/');
+    if (folders && !parts.includes('..')) slug = [...parts.map(createSlug), slug].join('.');
+    const folderIndex = slug.endsWith('.index');
+    const counted = folderIndex ? slug.slice(0, -'.index'.length) : slug;
+    if (counts[counted]) {
+      counts[counted] += 1;
+      slug = `${counted}-${counts[counted] - 1}${folderIndex ? '.index' : ''}`;
+    } else {
+      counts[counted] = 1;
+    }
+    if (key(entry) !== key(entries[0]) && !links.has(key(entry))) links.set(key(entry), slugToUrl(slug));
+  }
+  return links;
+}
+
 // The changed files that are pages of toc-file's toc, each with its page,
 // which is also its link. A `.md` in the toc's own folder is the page at its
 // path there, as for a book built from that folder, or a site's own pages
 // kept beside its toc; any other `.md` in lecturesDir is the page at its path
 // in lecturesDir, as for a site built from a pool of lectures. Each is listed
 // when the toc names its page. So a toc at the repository root reads
-// lectures/a.md as the page lectures/a, never as a. `problem` is set, and
-// nothing is listed, when the toc names no page.
-function tocSelect(files, { lecturesDir, tocFile, text }) {
-  const { pages } = readToc(text);
-  if (pages.length === 0) {
+// lectures/a.md as the page lectures/a, never as a. With engine: mystmd the
+// toc is a myst.yml's, and a file's page is its place in the site, from
+// mystLinks. `problem` is set, and nothing is listed, when the toc names no
+// page.
+function tocSelect(files, { lecturesDir, tocFile, text, engine = 'jb1' }) {
+  // Each page the toc names, and its link.
+  let links;
+  if (engine === 'mystmd') {
+    const toc = readMystToc(text);
+    if (!toc) {
+      return { found: [], problem: `toc-file ${tocFile} has no project.toc, which engine: mystmd reads the pages from, so no changed lectures are listed` };
+    }
+    links = mystLinks(toc);
+  } else {
+    links = new Map(readToc(text).pages.map(p => [p, p]));
+  }
+  if (links.size === 0) {
     return { found: [], problem: `toc-file ${tocFile} names no page, so no changed lectures are listed` };
   }
-  const named = new Set(pages);
   const tocDir = path.posix.dirname(tocFile);
   const tocPrefix = tocDir === '.' ? '' : `${tocDir}/`;
   const found = [];
@@ -210,7 +354,7 @@ function tocSelect(files, { lecturesDir, tocFile, text }) {
     else if (file.startsWith(`${lecturesDir}/`)) prefix = `${lecturesDir}/`;
     else continue;
     const page = file.slice(prefix.length, -'.md'.length);
-    if (named.has(page)) found.push({ file, page });
+    if (links.has(page)) found.push({ file, page: links.get(page) });
   }
   return { found };
 }
@@ -224,11 +368,12 @@ function tocSelect(files, { lecturesDir, tocFile, text }) {
 // <lectures-dir>/_static/notes.md. Only that first part counts, as in the
 // script: <lectures-dir>/sub/_draft.md is listed. `strip` says whether
 // _toc.yml is in lectures-dir at the pull request's head, as the script's
-// strip-lectures-dir does. With toc-file, the toc is read at the head instead,
-// and the files it names are listed by tocSelect, with their pages, as the
-// script lists them. A failure is a warning, with no lectures listed, since
-// the links are worth less than the comment.
-async function changedLectures({ github, core, owner, repo, pullNumber, commitSha, lecturesDir, tocFile = '' }) {
+// strip-lectures-dir does; with engine: mystmd it is not looked for, since a
+// mystmd page's link does not depend on it. With toc-file, the toc is read at
+// the head instead, and the files it names are listed by tocSelect, with
+// their pages, as the script lists them. A failure is a warning, with no
+// lectures listed, since the links are worth less than the comment.
+async function changedLectures({ github, core, owner, repo, pullNumber, commitSha, lecturesDir, tocFile = '', engine = 'jb1' }) {
   const none = { files: [], pages: [], strip: false };
   if (!lecturesDir) return none;
   let listed;
@@ -258,7 +403,7 @@ async function changedLectures({ github, core, owner, repo, pullNumber, commitSh
       core.warning(`Could not read toc-file ${tocFile} at the pull request's head, so no changed lectures are listed: ${e.message}`);
       return none;
     }
-    const { found, problem } = tocSelect(changed, { lecturesDir, tocFile, text });
+    const { found, problem } = tocSelect(changed, { lecturesDir, tocFile, text, engine });
     if (problem) {
       core.warning(problem);
       return none;
@@ -269,6 +414,10 @@ async function changedLectures({ github, core, owner, repo, pullNumber, commitSh
   const files = changed
     .filter(f => f.startsWith(`${lecturesDir}/`) && f.endsWith('.md')
       && !f.startsWith(`${lecturesDir}/_`) && f !== `${lecturesDir}/intro.md`);
+  if (engine === 'mystmd') {
+    for (const f of files) core.info(`✓ Changed: ${f}`);
+    return { files, pages: [], strip: false };
+  }
   let strip;
   try {
     await github.rest.repos.getContent({ owner, repo, path: `${lecturesDir}/_toc.yml`, ref: commitSha });
@@ -307,6 +456,10 @@ async function run({ github, context, core }) {
   if (commentKey && !(KEY_PATTERN.test(commentKey) && commentKey.length <= KEY_MAX)) {
     throw new Error(`preview-comment: COMMENT_KEY is [${commentKey}], not lowercase letters and digits in words joined by single dashes, at most ${KEY_MAX} characters`);
   }
+  const engine = env.ENGINE || 'jb1';
+  if (!ENGINES.includes(engine)) {
+    throw new Error(`preview-comment: ENGINE is [${engine}], not one of: ${ENGINES.join(', ')}`);
+  }
   const pending = state === 'pending';
   const { owner, repo } = context.repo;
   const issueNumber = context.issue.number;
@@ -329,7 +482,7 @@ async function run({ github, context, core }) {
       throw new Error(`preview-comment: a pending comment needs PREVIEW_ALIAS and PREVIEW_SITE, got [${alias}] and [${site}]`);
     }
     deployUrl = PROVIDERS[provider].previewUrl(alias, site);
-    const found = await changedLectures({ github, core, owner, repo, pullNumber: issueNumber, commitSha, lecturesDir, tocFile });
+    const found = await changedLectures({ github, core, owner, repo, pullNumber: issueNumber, commitSha, lecturesDir, tocFile, engine });
     changedFiles = found.files.join('\n');
     changedPages = found.pages.join('\n');
     stripLecturesDir = found.strip;
@@ -337,6 +490,7 @@ async function run({ github, context, core }) {
 
   const body = render({
     provider,
+    engine,
     commentKey,
     pending,
     deployUrl,
@@ -375,21 +529,30 @@ async function run({ github, context, core }) {
   }
 }
 
-module.exports = { PROVIDERS, STATES, BOT_LOGIN, marker, headings, render, findComments, readToc, tocSelect, changedLectures, run };
+module.exports = {
+  PROVIDERS, STATES, ENGINES, BOT_LOGIN, marker, headings, render, findComments,
+  readToc, readMystToc, createSlug, slugToUrl, mystLinks, tocSelect, changedLectures, run,
+};
 
 // For scripts/detect-changed-lectures.sh, which has the checkout but no
 // JavaScript of its own, so that the deploy's list comes from tocSelect too:
 //
 //   node preview-comment.cjs toc-select < files
 //
-// with TOC_FILE and LECTURES_DIR in the environment, and the pull request's
-// added and modified files on stdin, one to a line. It reads the toc from
-// the working directory, which is the checkout, and prints each file the toc
-// names and its page, separated by a tab. A toc it cannot read, or one that
-// names no page, exits 2 with the warning on stderr.
+// with TOC_FILE, LECTURES_DIR and ENGINE in the environment, and the pull
+// request's added and modified files on stdin, one to a line. It reads the
+// toc from the working directory, which is the checkout, and prints each file
+// the toc names and its page, separated by a tab: with engine: mystmd, the
+// page's place in the site. A toc it cannot read, or one that names no page,
+// exits 2 with the warning on stderr; an ENGINE that is not one exits 1.
 function tocSelectCommand() {
   const tocFile = process.env.TOC_FILE || '';
   const lecturesDir = process.env.LECTURES_DIR || '';
+  const engine = process.env.ENGINE || 'jb1';
+  if (!ENGINES.includes(engine)) {
+    console.error(`ENGINE is [${engine}], not one of: ${ENGINES.join(', ')}`);
+    return 1;
+  }
   let text;
   try {
     text = fs.readFileSync(tocFile, 'utf8');
@@ -398,7 +561,7 @@ function tocSelectCommand() {
     return 2;
   }
   const files = fs.readFileSync(0, 'utf8').split('\n').filter(f => f);
-  const { found, problem } = tocSelect(files, { lecturesDir, tocFile, text });
+  const { found, problem } = tocSelect(files, { lecturesDir, tocFile, text, engine });
   if (problem) {
     console.error(problem);
     return 2;
