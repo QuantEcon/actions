@@ -11,8 +11,11 @@ project:
     - file: 01_numbered.md            # a leading number taken off
     - file: 19th_century.md           # even one that starts a word
     - file: 2024_review.md            # but not a year
+    - file: 34567_five_digits.md      # nor five digits
     - file: os.egm.md                 # . as -
     - file: r&d.md                    # & as and
+    - file: ___.md                    # no slug, so no page and no link
+    - file: 日本語.md                 # no slug again, which is numbered: -1
     - file: a_lecture_name_long_enough_to_pass_the_fifty_char_x_limit.md  # cut at 50, after a -
     - file: a_lecture_name_long_enough_to_pass_the_fifty_char_y_limit.md  # the same cut, numbered
     - file: index.md                  # index, the first page's slug, numbered

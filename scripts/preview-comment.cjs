@@ -111,16 +111,23 @@ function jb1Links({ deployUrl, changedFiles, changedPages, lecturesDir, tocFile,
 // mystmd's links to the changed lectures: each file's name, linked at its
 // page's slug as <slug>/, the folder mystmd writes the page's index.html in.
 // With toc-file, change detection has worked each slug out from the toc, as
-// changedPages, beside its file in changedFiles. Without one, the slug is the
-// file name's alone, which mystmd gives a page unless the site sets
-// folders: true or another page's name gives the same slug first.
+// changedPages, beside its file in changedFiles, and has listed neither file
+// nor page for a page with no slug, so the two pair line for line. Without
+// one, the slug is the file name's alone, which mystmd gives a page unless
+// the site sets folders: true or another page's name gives the same slug
+// first. Then a file whose name gives no slug, which mystmd writes no page
+// for, is not linked; nor is one whose name gives `index`, which mystmd keeps
+// for the toc's first page, served at the site's root, which the preview URL
+// opens, as jb1 leaves out intro.md, and which it numbers on any other page.
 function mystmdLinks({ deployUrl, changedFiles, changedPages, lecturesDir, tocFile }) {
   if (!lecturesDir) return [];
   const lines = text => (text || '').split('\n').map(l => l.trim()).filter(l => l);
   const name = file => path.posix.basename(file).replace(/\.md$/, '');
   const files = lines(changedFiles);
-  const urls = tocFile ? lines(changedPages) : files.map(f => slugToUrl(createSlug(name(f))));
-  return urls.map((u, i) => ({ name: i < files.length ? name(files[i]) : u.split('/').pop(), url: `${deployUrl}/${u}/` }));
+  const pairs = tocFile
+    ? lines(changedPages).map((url, i) => [files[i], url])
+    : files.map(f => [f, slugToUrl(createSlug(name(f)))]).filter(([, url]) => url && url !== 'index');
+  return pairs.map(([file, url]) => ({ name: file === undefined ? url.split('/').pop() : name(file), url: `${deployUrl}/${url}/` }));
 }
 
 // The comment's body: the marker, then the comment. A ready one is exactly as
@@ -293,7 +300,9 @@ function slugToUrl(slug) {
 // to a page before it in the toc or `index` to the first, gets `-1`, then
 // `-2`. A folder's own page, `<folder>/index.md`, has the slug
 // `<folder>.index`, numbered on `<folder>`. The counts are a plain object, as
-// mystmd's are. Every page is taken to exist, as mystmd's build needs.
+// mystmd's are. Every page is taken to exist, as mystmd's build needs. A page
+// whose slug is empty, from a name with none of a-z and 0-9, is counted as
+// mystmd counts it, and has no link, since mystmd writes no page for it.
 function mystLinks({ entries, folders }) {
   const key = entry => path.posix.normalize(entry).replace(/\.md$/, '');
   const counts = { index: 1 };
@@ -314,7 +323,8 @@ function mystLinks({ entries, folders }) {
     } else {
       counts[counted] = 1;
     }
-    if (key(entry) !== key(entries[0]) && !links.has(key(entry))) links.set(key(entry), slugToUrl(slug));
+    const url = slugToUrl(slug);
+    if (url && key(entry) !== key(entries[0]) && !links.has(key(entry))) links.set(key(entry), url);
   }
   return links;
 }

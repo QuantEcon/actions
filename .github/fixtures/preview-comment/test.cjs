@@ -45,8 +45,9 @@
 //     real mystmd build.
 //
 // Usage: node test.cjs STEPS_JSON, where STEPS_JSON maps each action's
-// directory to its `check-inputs`, `comment-script` and `comment` steps and
-// every step's condition (the harness job writes it with PyYAML).
+// directory to its `check-inputs`, `comment-script` and `comment` steps,
+// every step's condition, and each input's default (the harness job writes
+// it with PyYAML).
 'use strict';
 
 const fs = require('node:fs');
@@ -802,8 +803,9 @@ async function runSteps(steps, action, values, comments, api = {}) {
     if (key === 'PREVIEW_COMMENT_SCRIPT') env[key] = found[1];
     // What its expression gives without placeholder: 'true' (WIRING).
     else if (key === 'PREVIEW_STATE' && !(key in values)) env[key] = 'ready';
-    // What inputs.engine gives when the step does not set it: its default.
-    else if (key === 'ENGINE' && !(key in values)) env[key] = 'jb1';
+    // What inputs.engine gives when the step does not set it: the default
+    // the action.yml declares, which the wiring check pins to jb1.
+    else if (key === 'ENGINE' && !(key in values)) env[key] = s.defaults.engine ?? '';
     else if (EXPRESSION.test(String(value))) env[key] = values[key] ?? '';
     else env[key] = String(value);
   }
@@ -884,6 +886,9 @@ async function main() {
       for (const key of new Set([...Object.keys(want), ...Object.keys(s.check.env)])) {
         if (s.check.env[key] !== want[key]) problems.push(`check-inputs env ${key} is [${s.check.env[key]}], not [${want[key]}]`);
       }
+      // jb1 keeps every comment as it was, so a caller that sets no engine
+      // gets what it got before #402.
+      if (s.defaults.engine !== 'jb1') problems.push(`input engine's default is [${s.defaults.engine}], not [jb1]`);
       if (problems.length) throw new Error(problems.join('; '));
     });
   }
@@ -1022,10 +1027,13 @@ async function main() {
       files: ['a.md', 'lectures/a.md'], found: [['a.md', 'a'], ['lectures/a.md', 'lectures/a']] },
     { name: 'a toc at the root that names only a does not take lectures/a.md for it', tocFile: '_toc.yml', text: 'root: intro\nchapters:\n- file: a\n',
       files: ['lectures/a.md'], found: [] },
+    { name: 'with engine: mystmd, a page whose slug is empty is not listed, nor its file, so the two stay paired; a second one is -1, as mystmd numbers it', engine: 'mystmd', tocFile: 'lectures/myst.yml',
+      text: 'project:\n  toc:\n    - file: intro.md\n    - file: ___.md\n    - file: b.md\n    - file: 日本語.md\n    - file: index.md\n',
+      files: ['lectures/___.md', 'lectures/b.md', 'lectures/index.md', 'lectures/日本語.md'], found: [['lectures/b.md', 'b'], ['lectures/index.md', 'index-1'], ['lectures/日本語.md', '-1']] },
   ];
   for (const t of selectCases) {
     await check(`toc-file's choice: ${t.name}`, async () => {
-      const { found, problem } = script.tocSelect(t.files, { lecturesDir: 'lectures', tocFile: t.tocFile, text: t.text });
+      const { found, problem } = script.tocSelect(t.files, { lecturesDir: 'lectures', tocFile: t.tocFile, text: t.text, engine: t.engine });
       const got = (found || []).map(f => `${f.file}=${f.page}`).join(', ');
       const want = t.found.map(([f, p]) => `${f}=${p}`).join(', ');
       if (problem || got !== want) throw new Error(`chose [${got}]${problem ? ` (${problem})` : ''}, not [${want}]`);
@@ -1102,6 +1110,29 @@ async function main() {
     if (writes.length) throw new Error(`expected no write, got ${writes.length}`);
   });
 
+  // A name with no slug, and without toc-file one whose slug is index: no
+  // link, and each other link beside its own file's name.
+  const linksOf = body => [...body.matchAll(/^- \[([^\]]*)\]\((.*)\)$/gm)].map(m => `${m[1]} ${m[2]}`);
+  const NO_SLUG = ['lectures/___.md', 'lectures/b.md', 'lectures/index.md', 'lectures/sub/index.md', 'lectures/01_index.md', 'lectures/日本語.md'];
+  const linkCases = [
+    { name: "the deploy's comment, without toc-file", golden: 'netlify-mystmd', env: { CHANGED_FILES: NO_SLUG.join('\n') },
+      want: [`b ${NETLIFY_URL}/b/`] },
+    { name: "the placeholder's, without toc-file", golden: 'workers-pending-mystmd',
+      api: { files: NO_SLUG.map(filename => ({ filename, status: 'modified' })) }, want: [`b ${WORKERS_URL}/b/`] },
+    { name: "the placeholder's, with a myst.yml as toc-file", golden: 'netlify-pending-mystmd-keyed-toc', env: { TOC_FILE: 'lectures/myst.yml' },
+      api: { files: NO_SLUG.map(filename => ({ filename, status: 'modified' })),
+        tocs: { 'lectures/myst.yml': 'project:\n  toc:\n    - file: intro.md\n    - file: ___.md\n    - file: b.md\n    - file: index.md\n    - file: 日本語.md\n' } },
+      want: [`b ${NETLIFY_URL}/b/`, `index ${NETLIFY_URL}/index-1/`, `日本語 ${NETLIFY_URL}/-1/`] },
+  ];
+  for (const t of linkCases) {
+    await check(`with engine: mystmd, ${t.name}: no link for a name with no slug, nor without toc-file for one whose slug is index`, async () => {
+      const g = golden(t.golden);
+      const w = oneWrite(await runSteps(steps, g.action, { ...g.env, ...t.env }, [], t.api || g.api));
+      const links = linksOf(w.body);
+      if (links.join('\n') !== t.want.join('\n')) throw new Error(`linked [${links.join(', ')}], not [${t.want.join(', ')}]`);
+    });
+  }
+
   // The myst.yml reader, and the slugs from its toc, on their own, for what
   // the fixtures above do not reach. build-mystmd checks the slugs against
   // the pages a real mystmd build writes.
@@ -1116,6 +1147,8 @@ async function main() {
       text: 'project:\n  toc:\n    - file: a.md\n  options:\n    folders: true\nsite:\n  folders: true\n  options:\n    folders: false\n',
       want: { entries: ['a.md'], folders: false } },
     { name: 'no project.toc, but a toc under site', text: 'project:\n  title: T\nsite:\n  toc:\n    - file: a.md\n', want: null },
+    { name: "a top-level toc before project, which is not project's",
+      text: 'toc:\n  - file: top.md\n  - file: other.md\nproject:\n  toc:\n    - file: a.md\n    - file: b.md\n', want: { entries: ['a.md', 'b.md'], folders: false } },
     { name: "no project.toc, in dp's _toc.yml", text: tocText(DP_TOC), want: null },
   ];
   for (const t of mystReaderCases) {
@@ -1127,9 +1160,9 @@ async function main() {
   const long = `${'a_'.repeat(30)}`;
   const slugCases = [
     { name: "the first page is the index, unlisted; a slug already given is numbered, index's included; the first page's name is not taken",
-      toc: { entries: ['intro.md', 'Mc_Call.md', 'sub/mc_call.md', 'index.md', 'sub/index.md', 'sub/intro.md', '01_x.md', '2024_y.md', 'r&d.md', 'os.egm.md'], folders: false },
+      toc: { entries: ['intro.md', 'Mc_Call.md', 'sub/mc_call.md', 'index.md', 'sub/index.md', 'sub/intro.md', '01_x.md', '2024_y.md', '34567_z.md', 'r&d.md', 'os.egm.md'], folders: false },
       want: [['Mc_Call', 'mc-call'], ['sub/mc_call', 'mc-call-1'], ['index', 'index-1'], ['sub/index', 'index-2'], ['sub/intro', 'intro'],
-        ['01_x', 'x'], ['2024_y', '2024-y'], ['r&d', 'r-and-d'], ['os.egm', 'os-egm']] },
+        ['01_x', 'x'], ['2024_y', '2024-y'], ['34567_z', '34567-z'], ['r&d', 'r-and-d'], ['os.egm', 'os-egm']] },
     { name: "with folders: true, each folder's slug before the page's, a folder's index at the folder, and none for a file outside the toc's folder",
       toc: { entries: ['intro.md', 'Mc_Call.md', 'sub/mc_call.md', 'index.md', 'sub/index.md', 'sub/intro.md', '02_sub/a.md', '../out/a.md'], folders: true },
       want: [['Mc_Call', 'mc-call'], ['sub/mc_call', 'sub/mc-call'], ['index', 'index-1'], ['sub/index', 'sub'], ['sub/intro', 'sub/intro'],
@@ -1188,7 +1221,7 @@ async function main() {
 
   const want = 3 + CHECKS.length + GOLDEN.length + WORKERS.length + PENDING.length + 3
     + KEYED.length + KEYED_PENDING.length + 2 + tocProblems.length + 1 + readerCases.length + selectCases.length + 1
-    + jb1.length + MYSTMD.length + MYSTMD_PENDING.length + 4 + mystReaderCases.length + slugCases.length
+    + jb1.length + MYSTMD.length + MYSTMD_PENDING.length + 4 + linkCases.length + mystReaderCases.length + slugCases.length
     + lookup.length + 3;
   if (n !== want) {
     console.log(`::error::expected ${want} cases, ran ${n}`);

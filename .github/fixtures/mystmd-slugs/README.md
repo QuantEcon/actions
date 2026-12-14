@@ -11,7 +11,8 @@ a real build.
 `build-lectures` and upstream mystmd, and runs `preview-comment.cjs toc-select` on every page, as
 the deploy's change detection does. Each page must be written at the link it is given, as
 `<link>/index.html` in `_build/html`, with its own `Slug check:` line on it, and the build must
-write no page that is not linked.
+write no page that is not linked: `___.md`, whose name gives no slug, gets neither a page nor a
+link.
 
 `myst.yml` says beside each page which rule it tests. This README is not in the toc, so it is
 not a page.

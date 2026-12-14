@@ -8000,6 +8000,26 @@ jobs:
           expect eof "$work/eof.want"
           echo "::endgroup::"
 
+          # A page whose name gives mystmd no slug has no page to link to.
+          # Its file is not listed either, so changed-files and changed-pages
+          # stay paired line for line, as the comment reads them.
+          echo "::group::noslug-mystmd: a page whose name gives no slug, with engine: mystmd"
+          mkdir -p "$work/noslug/lectures"
+          cd "$work/noslug"
+          git init -q -b main .
+          for f in intro ___ b index; do echo "# $f" > "lectures/$f.md"; done
+          printf 'project:\n  toc:\n    - file: intro.md\n    - file: ___.md\n    - file: b.md\n    - file: index.md\n' > lectures/myst.yml
+          git add -A && git commit -qm base
+          BASE=$(git rev-parse HEAD)
+          for f in ___ b index; do echo "an edit" >> "lectures/$f.md"; done
+          git commit -qam "the pull request"
+          HEAD_SHA=$(git rev-parse HEAD)
+          detect noslug-mystmd lectures/myst.yml '' mystmd
+          printf 'lectures/b.md\tb\nlectures/index.md\tindex-1\n' > "$work/noslug-mystmd.want"
+          expect noslug-mystmd "$work/noslug-mystmd.want"
+          expect_no_warning noslug-mystmd
+          echo "::endgroup::"
+
           [ "$bad" -eq 0 ] || exit 1
           echo "✅ with toc-file, change detection lists what each site's toc names, as the placeholder does, and warns when it cannot read the toc; engine: jb1 changes nothing, and engine: mystmd lists each page at its slug"
 
@@ -8171,10 +8191,13 @@ jobs:
           steps = {}
           for d in sys.argv[1:]:
               with open(os.path.join(d, 'action.yml')) as f:
-                  by_id = {s['id']: s for s in yaml.safe_load(f)['runs']['steps'] if 'id' in s}
+                  action = yaml.safe_load(f)
+              by_id = {s['id']: s for s in action['runs']['steps'] if 'id' in s}
               check, resolve, comment = by_id['check-inputs'], by_id['comment-script'], by_id['comment']
               steps[d] = {
                   'dir': os.path.abspath(d),
+                  # Each input's default, by name, None for none.
+                  'defaults': {k: i.get('default') for k, i in action['inputs'].items()},
                   'check': {'shell': check['shell'], 'env': check['env'], 'run': check['run']},
                   'detect': {'env': by_id['detect-changes']['env']},
                   'resolve': {'shell': resolve['shell'], 'run': resolve['run']},

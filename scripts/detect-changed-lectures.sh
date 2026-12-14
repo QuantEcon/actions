@@ -212,7 +212,8 @@ if [ -n "$toc_file" ]; then
         node "$(dirname "${BASH_SOURCE[0]}")/preview-comment.cjs" toc-select 2>"$git_err"); then
     nl=$'\n'
     while IFS=$'\t' read -r file page; do
-      [ -n "$file" ] || continue
+      # Both, or neither: the comment pairs the two lists line for line.
+      [ -n "$file" ] && [ -n "$page" ] || continue
       echo "✓ Changed: $file"
       changed_lecture_files="${changed_lecture_files:+${changed_lecture_files}${nl}}${file}"
       changed_pages="${changed_pages:+${changed_pages}${nl}}${page}"
