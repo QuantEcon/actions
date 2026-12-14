@@ -19,7 +19,7 @@ So a private site that turns out to be public fails, and so does a public site t
 Use it to publish a site that must not be public, or a public site that belongs on a Worker.
 
 - **For a public lecture site, prefer [`publish-gh-pages`](publish-gh-pages.md).** GitHub Pages remains the default for public sites. GitHub Pages serves every site publicly unless the organisation is on GitHub Enterprise Cloud, so a private site needs this action; a Worker behind Access can be private on Cloudflare's free plans. `visibility: public` is for a site that should live on Cloudflare anyway, such as a public companion to a private dashboard.
-- **Not for pull-request previews.** [`preview-cloudflare`](preview-cloudflare.md) gives each pull request a preview on Cloudflare Pages.
+- **Not for pull-request previews.** [`preview-cloudflare`](preview-cloudflare.md) gives each pull request a preview on a Cloudflare Worker, as a version that production never serves.
 
 ## Requirements
 

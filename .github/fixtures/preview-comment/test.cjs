@@ -10,6 +10,10 @@
 //     runSteps, and the shared script must render the hidden marker line and
 //     then exactly that. preview-workers (#145) came after, so its WORKERS
 //     fixtures were rendered by the shared script and read by eye;
+//   - preview-cloudflare's Workers mode (#402) renders each of
+//     preview-workers' fixtures exactly, marker and heading included, and
+//     its Pages mode the cloudflare ones, so that a caller moving from
+//     preview-workers keeps its comment, and each mode leaves the other's;
 //   - the action updates its own comment however many come before it, and
 //     never anyone else's (finding M2 of the 2026-10-06 review);
 //   - with placeholder: 'true', it posts the PENDING comment, *-pending*.md,
@@ -20,9 +24,10 @@
 //   - the input check refuses a deploy without its secrets or build-dir, a
 //     placeholder without a valid site name, and a line break in build-dir,
 //     lectures-dir, project-name, worker-name or account-subdomain (#267),
-//     and never sees a secret; preview-workers' refuses a Worker name or
-//     subdomain that is not a hostname label, and an alias that does not
-//     fit in one with the Worker's name;
+//     and never sees a secret; preview-workers', and preview-cloudflare's in
+//     Workers mode, refuses a Worker name or subdomain that is not a
+//     hostname label, and an alias that does not fit in one with the
+//     Worker's name;
 //   - with comment-key (#336), the comment has the key in its marker and
 //     headings, the KEYED fixtures, and each key, and the comment with none,
 //     keeps a comment of its own on one pull request, never taking another's;
@@ -37,8 +42,9 @@
 //     toc-file that is not a plain path from the repository root.
 //
 // Usage: node test.cjs STEPS_JSON, where STEPS_JSON maps each action's
-// directory to its `check-inputs`, `comment-script` and `comment` steps and
-// every step's condition (the harness job writes it with PyYAML).
+// directory to its `check-inputs`, `comment-script` and `comment` steps, the
+// env of its `decide` and `detect-changes` steps, every step's condition and
+// every output's value (the harness job writes it with PyYAML).
 'use strict';
 
 const fs = require('node:fs');
@@ -49,12 +55,17 @@ const { spawnSync } = require('node:child_process');
 const BOT = 'github-actions[bot]';
 // The markers are a contract with every comment already posted: change one
 // and each open pull request gets a second comment. So they are written out
-// here, not read from the script.
+// here, not read from the script. One for each provider: preview-cloudflare
+// posts the cloudflare one in Pages mode and the workers one in Workers mode
+// (#402), as the step's PROVIDER says.
 const MARKER = {
-  'preview-netlify': '<!-- quantecon-preview:netlify -->',
-  'preview-cloudflare': '<!-- quantecon-preview:cloudflare -->',
-  'preview-workers': '<!-- quantecon-preview:workers -->',
+  netlify: '<!-- quantecon-preview:netlify -->',
+  cloudflare: '<!-- quantecon-preview:cloudflare -->',
+  workers: '<!-- quantecon-preview:workers -->',
 };
+// A golden's provider: preview-cloudflare's goldens give theirs as PROVIDER,
+// since its comment step takes it from the mode.
+const providerOf = g => g.env.PROVIDER || { 'preview-netlify': 'netlify', 'preview-workers': 'workers' }[g.action];
 const CONTEXT = {
   owner: 'QuantEcon',
   repo: 'lecture-harness',
@@ -70,7 +81,7 @@ const WORKERS_URL = 'https://pr-5-harness-worker.harness-sub.workers.dev';
 const TWO_LECTURES = 'lectures/aiyagari.md\nlectures/mccall_model.md';
 
 // A keyed comment's marker: the provider's, with `:<key>` before its end.
-const keyedMarker = (action, key) => MARKER[action].replace(/ -->$/, `:${key} -->`);
+const keyedMarker = (provider, key) => MARKER[provider].replace(/ -->$/, `:${key} -->`);
 
 // toc-file's fixtures, shared with preview-change-detection: two sites' tocs,
 // copied from QuantEcon/lectures, a pull request's files as the API lists
@@ -106,12 +117,12 @@ const GOLDEN = [
   },
   {
     name: 'cloudflare-lectures', action: 'preview-cloudflare',
-    env: { DEPLOY_URL: CLOUDFLARE_URL, DEPLOYMENT_URL: 'https://1a2b3c4d.harness-project.pages.dev', CHANGED_FILES: TWO_LECTURES, LECTURES_DIR: 'lectures', STRIP_LECTURES_DIR: 'true', COMMIT_SHA: SHA },
+    env: { PROVIDER: 'cloudflare', DEPLOY_URL: CLOUDFLARE_URL, DEPLOYMENT_URL: 'https://1a2b3c4d.harness-project.pages.dev', CHANGED_FILES: TWO_LECTURES, LECTURES_DIR: 'lectures', STRIP_LECTURES_DIR: 'true', COMMIT_SHA: SHA },
   },
   {
     // No lecture changed, and wrangler named no per-deployment URL.
     name: 'cloudflare-no-deployment-url', action: 'preview-cloudflare',
-    env: { DEPLOY_URL: CLOUDFLARE_URL, DEPLOYMENT_URL: '', CHANGED_FILES: '', LECTURES_DIR: 'lectures', STRIP_LECTURES_DIR: 'true', COMMIT_SHA: SHA },
+    env: { PROVIDER: 'cloudflare', DEPLOY_URL: CLOUDFLARE_URL, DEPLOYMENT_URL: '', CHANGED_FILES: '', LECTURES_DIR: 'lectures', STRIP_LECTURES_DIR: 'true', COMMIT_SHA: SHA },
   },
 ];
 
@@ -176,7 +187,7 @@ const PENDING = [
   },
   {
     name: 'cloudflare-pending', action: 'preview-cloudflare',
-    env: { PREVIEW_STATE: 'pending', PREVIEW_ALIAS: 'pr-5', PREVIEW_SITE: 'harness-project', LECTURES_DIR: 'lectures', COMMIT_SHA: SHA },
+    env: { PROVIDER: 'cloudflare', PREVIEW_STATE: 'pending', PREVIEW_ALIAS: 'pr-5', PREVIEW_SITE: 'harness-project', LECTURES_DIR: 'lectures', COMMIT_SHA: SHA },
     api: { files: TWO_FILES, contents: ['lectures/_toc.yml'] },
   },
   {
@@ -207,7 +218,7 @@ const KEYED = [
   {
     // comment-key alone: the lectures as without one.
     name: 'cloudflare-keyed', action: 'preview-cloudflare',
-    env: { DEPLOY_URL: CLOUDFLARE_URL, COMMENT_KEY: 'dp', DEPLOYMENT_URL: 'https://1a2b3c4d.harness-project.pages.dev', CHANGED_FILES: TWO_LECTURES, LECTURES_DIR: 'lectures', STRIP_LECTURES_DIR: 'true', COMMIT_SHA: SHA },
+    env: { PROVIDER: 'cloudflare', DEPLOY_URL: CLOUDFLARE_URL, COMMENT_KEY: 'dp', DEPLOYMENT_URL: 'https://1a2b3c4d.harness-project.pages.dev', CHANGED_FILES: TWO_LECTURES, LECTURES_DIR: 'lectures', STRIP_LECTURES_DIR: 'true', COMMIT_SHA: SHA },
   },
   {
     name: 'workers-keyed', action: 'preview-workers',
@@ -223,7 +234,7 @@ const KEYED_PENDING = [
   {
     // The other site on the same pull request, on another provider.
     name: 'cloudflare-pending-keyed-toc', action: 'preview-cloudflare',
-    env: { PREVIEW_STATE: 'pending', PREVIEW_ALIAS: 'pr-5', PREVIEW_SITE: 'harness-project', COMMENT_KEY: 'jax', LECTURES_DIR: 'lectures', TOC_FILE: JAX_TOC, COMMIT_SHA: SHA },
+    env: { PROVIDER: 'cloudflare', PREVIEW_STATE: 'pending', PREVIEW_ALIAS: 'pr-5', PREVIEW_SITE: 'harness-project', COMMENT_KEY: 'jax', LECTURES_DIR: 'lectures', TOC_FILE: JAX_TOC, COMMIT_SHA: SHA },
     api: { files: TOC_PR_FILES, tocs: TOCS },
   },
   {
@@ -234,8 +245,21 @@ const KEYED_PENDING = [
   },
 ];
 
+// preview-cloudflare's Workers mode (#402) posts preview-workers' comment,
+// marker and heading included, so that a caller moving from one to the other
+// keeps its comment: each of preview-workers' goldens again, run through
+// preview-cloudflare's steps in Workers mode, must render the same fixture.
+const workersMode = g => ({ ...g, name: `cloudflare-${g.name}`, fixture: g.name, action: 'preview-cloudflare', env: { PROVIDER: 'workers', ...g.env } });
+for (const list of [WORKERS, PENDING, KEYED, KEYED_PENDING]) {
+  list.push(...list.filter(g => g.action === 'preview-workers').map(workersMode));
+}
+
 const golden = name => [...GOLDEN, ...WORKERS, ...PENDING, ...KEYED, ...KEYED_PENDING].find(g => g.name === name);
-const fixture = name => fs.readFileSync(path.join(__dirname, `${name}.md`), 'utf8');
+// A golden's body, from its fixture: its own name's, or the one it shares.
+const fixture = name => {
+  const g = golden(name);
+  return fs.readFileSync(path.join(__dirname, `${(g && g.fixture) || name}.md`), 'utf8');
+};
 
 // Comments, in the API's shape. Ids are positions, from 1.
 const person = body => ({ user: { login: 'a-reviewer', type: 'User' }, body });
@@ -246,7 +270,8 @@ const people = n => Array.from({ length: n }, (_, i) => person(`Review comment $
 const before = name => fixture(name);
 const after = name => {
   const g = golden(name);
-  return `${g.env.COMMENT_KEY ? keyedMarker(g.action, g.env.COMMENT_KEY) : MARKER[g.action]}\n${fixture(name)}`;
+  const provider = providerOf(g);
+  return `${g.env.COMMENT_KEY ? keyedMarker(provider, g.env.COMMENT_KEY) : MARKER[provider]}\n${fixture(name)}`;
 };
 // The same, for an earlier push.
 const earlier = body => body.split(SHA).join(OLD_SHA).split(SHA.substring(0, 7)).join(OLD_SHA.substring(0, 7));
@@ -317,6 +342,22 @@ const lookupCases = () => [
   { name: "preview-workers' comment only: posts one", golden: 'cloudflare-lectures',
     comments: [bot(before('workers-lectures')), bot(after('workers-lectures'))], expect: 'create' },
 
+  // preview-cloudflare's Workers mode (#402) takes over preview-workers'
+  // comment, so a caller that changes only its uses: line keeps one comment,
+  // and its two modes keep a comment each, as the two actions did.
+  { name: "Workers mode: updates preview-workers' comment for an earlier push", golden: 'cloudflare-workers-lectures',
+    comments: [person('Thanks!'), bot(earlier(after('workers-lectures')))], expect: { update: 2 } },
+  { name: "Workers mode, the placeholder, after preview-workers' deploy of this push: leaves the deploy's comment", golden: 'cloudflare-workers-pending',
+    comments: [bot(after('workers-lectures'))], expect: 'none' },
+  { name: "Workers mode, the deploy: replaces its placeholder's comment in place", golden: 'cloudflare-workers-lectures',
+    comments: [bot(after('cloudflare-workers-pending'))], expect: { update: 1 } },
+  { name: "Workers mode: Pages mode's comments only, with and without the marker: posts one", golden: 'cloudflare-workers-lectures',
+    comments: [bot(before('cloudflare-lectures')), bot(after('cloudflare-lectures'))], expect: 'create' },
+  { name: "Pages mode: Workers mode's comment only: posts one", golden: 'cloudflare-lectures',
+    comments: [bot(after('cloudflare-workers-lectures'))], expect: 'create' },
+  { name: 'Workers mode, keyed: updates its own, not the comment with no key', golden: 'cloudflare-workers-keyed',
+    comments: [bot(after('cloudflare-workers-lectures')), bot(earlier(after('workers-keyed')))], expect: { update: 2 } },
+
   // comment-key (#336): each key, and the comment with none, keeps its own.
   { name: 'keyed, beside the comment with no key: posts its own', golden: 'netlify-keyed-toc',
     comments: [bot(after('netlify-lectures'))], expect: 'create' },
@@ -365,6 +406,8 @@ const WORKERS_DEPLOY = {
 const WORKERS_SET = CLOUDFLARE_SET;
 const WORKERS_NONE = CLOUDFLARE_NONE;
 const WORKERS_OUTPUT = 'subdomain=harness-sub\nsite=harness-worker.harness-sub\n';
+// preview-cloudflare in Pages mode writes the project as the site.
+const PAGES_OUTPUT = 'site=harness-project\n';
 const CHECKS = [
   { name: 'a deploy with every input, as every caller passes them', action: 'preview-netlify',
     env: { PLACEHOLDER: 'false', DEPLOY: 'true', SITE_NAME: '', ...NETLIFY_SET }, rc: 0, out: 'quiet' },
@@ -412,26 +455,29 @@ const CHECKS = [
     env: { PLACEHOLDER: 'false', DEPLOY: 'false', SITE_NAME: '', ...NETLIFY_NONE, BUILD_DIR: '_build/html\r\n' },
     rc: 1, out: /^::error::build-dir must be a single line, got '_build\/html%0D%0A'\n?$/ },
   { name: 'a deploy with every input, as every caller passes them', action: 'preview-cloudflare',
-    env: { PLACEHOLDER: 'false', DEPLOY: 'true', ...CLOUDFLARE_SET }, rc: 0, out: 'quiet' },
+    env: { MODE: 'pages', PLACEHOLDER: 'false', DEPLOY: 'true', ...CLOUDFLARE_SET, PROJECT_NAME: 'harness-project' }, rc: 0, out: 'quiet', output: PAGES_OUTPUT },
   { name: 'a deploy without its account ID', action: 'preview-cloudflare',
-    env: { PLACEHOLDER: 'false', DEPLOY: 'true', ...CLOUDFLARE_SET, HAVE_ACCOUNT_ID: 'false' }, rc: 1,
+    env: { MODE: 'pages', PLACEHOLDER: 'false', DEPLOY: 'true', ...CLOUDFLARE_SET, HAVE_ACCOUNT_ID: 'false' }, rc: 1,
     out: /^::error::A deploy needs cloudflare-api-token, cloudflare-account-id and build-dir, and this run has no cloudflare-account-id\. /m },
   { name: 'a deploy without any of the three', action: 'preview-cloudflare',
-    env: { PLACEHOLDER: 'false', DEPLOY: 'true', ...CLOUDFLARE_NONE }, rc: 1,
+    env: { MODE: 'pages', PLACEHOLDER: 'false', DEPLOY: 'true', ...CLOUDFLARE_NONE }, rc: 1,
     out: /this run has no cloudflare-api-token cloudflare-account-id build-dir\. / },
   { name: "a fork's pull request, which deploys nothing and has no secrets", action: 'preview-cloudflare',
-    env: { PLACEHOLDER: 'false', DEPLOY: 'false', ...CLOUDFLARE_NONE }, rc: 0, out: 'quiet' },
+    env: { MODE: 'pages', PLACEHOLDER: 'false', DEPLOY: 'false', ...CLOUDFLARE_NONE }, rc: 0, out: 'quiet' },
   { name: 'the placeholder, with no secrets', action: 'preview-cloudflare',
-    env: { PLACEHOLDER: 'true', DEPLOY: 'true', ...CLOUDFLARE_NONE }, rc: 0, out: 'quiet' },
+    env: { MODE: 'pages', PLACEHOLDER: 'true', DEPLOY: 'true', ...CLOUDFLARE_NONE, PROJECT_NAME: 'harness-project' }, rc: 0, out: 'quiet', output: PAGES_OUTPUT },
   { name: 'the placeholder, given the token it does not use', action: 'preview-cloudflare',
-    env: { PLACEHOLDER: 'true', DEPLOY: 'true', ...CLOUDFLARE_NONE, HAVE_TOKEN: 'true' }, rc: 0,
+    env: { MODE: 'pages', PLACEHOLDER: 'true', DEPLOY: 'true', ...CLOUDFLARE_NONE, HAVE_TOKEN: 'true' }, rc: 0,
     out: /^::warning::cloudflare-api-token is not used with placeholder: 'true'\. [^\n]*\n?$/ },
   { name: 'placeholder neither true nor false', action: 'preview-cloudflare',
-    env: { PLACEHOLDER: 'True', DEPLOY: 'true', ...CLOUDFLARE_SET }, rc: 1,
+    env: { MODE: 'pages', PLACEHOLDER: 'True', DEPLOY: 'true', ...CLOUDFLARE_SET }, rc: 1,
     out: /^::error::placeholder is \[True\], not 'true' or 'false'$/m },
   { name: 'project-name with a line break, refused before anything else and escaped', action: 'preview-cloudflare',
-    env: { PLACEHOLDER: 'false', DEPLOY: 'true', ...CLOUDFLARE_SET, PROJECT_NAME: 'harness\n::warning::injected', BUILD_DIR: '_build/html' },
+    env: { MODE: 'pages', PLACEHOLDER: 'false', DEPLOY: 'true', ...CLOUDFLARE_SET, PROJECT_NAME: 'harness\n::warning::injected', BUILD_DIR: '_build/html' },
     rc: 1, out: /^::error::project-name must be a single line, got 'harness%0A::warning::injected'\n?$/ },
+  { name: 'a mode the mode step does not choose', action: 'preview-cloudflare',
+    env: { MODE: '', PLACEHOLDER: 'false', DEPLOY: 'true', ...CLOUDFLARE_SET, PROJECT_NAME: 'harness-project' }, rc: 1,
+    out: /^::error::the mode step chose no mode: \[\]\n?$/ },
   { name: 'a deploy with every input, as every caller passes them', action: 'preview-workers',
     env: { ...WORKERS_DEPLOY, ...WORKERS_SET }, rc: 0, out: 'quiet', output: WORKERS_OUTPUT },
   { name: 'a deploy without its token', action: 'preview-workers',
@@ -493,6 +539,11 @@ const CHECKS = [
     out: /^::error::account-subdomain must be a single line, got 'harness-sub%0D%0A'\n?$/ },
   ...keyAndTocChecks(),
 ];
+// preview-cloudflare's Workers mode (#402) checks its inputs as
+// preview-workers does: each of preview-workers' cases again, on
+// preview-cloudflare's step with MODE workers, wanting the same.
+CHECKS.push(...CHECKS.filter(t => t.action === 'preview-workers')
+  .map(t => ({ ...t, name: `Workers mode, ${t.name}`, action: 'preview-cloudflare', env: { MODE: 'workers', ...t.env } })));
 
 // comment-key's and toc-file's input checks (#336), the same in each action:
 // from a deploy with every other input set, and on a fork's run, which
@@ -501,8 +552,8 @@ function keyAndTocChecks() {
   const base = {
     'preview-netlify': [{ PLACEHOLDER: 'false', DEPLOY: 'true', SITE_NAME: '', ...NETLIFY_SET, BUILD_DIR: '_build/html', LECTURES_DIR: 'lectures' },
       { PLACEHOLDER: 'false', DEPLOY: 'false', SITE_NAME: '', ...NETLIFY_NONE, LECTURES_DIR: 'lectures' }],
-    'preview-cloudflare': [{ PLACEHOLDER: 'false', DEPLOY: 'true', ...CLOUDFLARE_SET, PROJECT_NAME: 'harness-project', BUILD_DIR: '_build/html', LECTURES_DIR: 'lectures' },
-      { PLACEHOLDER: 'false', DEPLOY: 'false', ...CLOUDFLARE_NONE, PROJECT_NAME: 'harness-project', LECTURES_DIR: 'lectures' }],
+    'preview-cloudflare': [{ MODE: 'pages', PLACEHOLDER: 'false', DEPLOY: 'true', ...CLOUDFLARE_SET, PROJECT_NAME: 'harness-project', BUILD_DIR: '_build/html', LECTURES_DIR: 'lectures' },
+      { MODE: 'pages', PLACEHOLDER: 'false', DEPLOY: 'false', ...CLOUDFLARE_NONE, PROJECT_NAME: 'harness-project', LECTURES_DIR: 'lectures' }],
     'preview-workers': [{ ...WORKERS_DEPLOY, ...WORKERS_SET },
       { ...WORKERS_DEPLOY, DEPLOY: 'false', ALIAS: '', ...WORKERS_NONE }],
   };
@@ -562,8 +613,18 @@ const WIRING = {
       comment: "steps.decide.outputs.deploy == 'true' && github.event_name == 'pull_request' && (inputs.placeholder == 'true' || steps.deploy.outputs.deploy-url != '')",
       'check-inputs': '',
     },
+    // Every output, exactly: the action's own below, and this one.
+    outputs: {
+      'changed-files': '${{ steps.detect-changes.outputs.changed-files }}',
+    },
   },
   'preview-netlify': {
+    // What the decision's messages call the preview.
+    decide: { PROVIDER: 'Netlify' },
+    outputs: {
+      deployed: "${{ steps.deploy.outputs.deploy-url != '' && 'true' || 'false' }}",
+      'deploy-url': '${{ steps.deploy.outputs.deploy-url }}',
+    },
     comment: { PREVIEW_SITE: '${{ inputs.netlify-site-name }}' },
     check: {
       PLACEHOLDER: '${{ inputs.placeholder }}', DEPLOY: '${{ steps.decide.outputs.deploy }}', SITE_NAME: '${{ inputs.netlify-site-name }}',
@@ -572,16 +633,48 @@ const WIRING = {
       TOC_FILE: '${{ inputs.toc-file }}', COMMENT_KEY: '${{ inputs.comment-key }}',
     },
   },
+  // Two modes (#402): each deploys from a step of its own, and the comment
+  // takes its provider, URLs and site from the mode. Only one of `deploy`
+  // (Pages) and `deploy-workers` runs, so each output reads both, and the
+  // decision names the preview as each mode's action did: Cloudflare Workers
+  // in Workers mode, Cloudflare in Pages mode. No other job sees a
+  // Workers-mode deploy-url, which a real upload alone sets.
   'preview-cloudflare': {
-    comment: { PREVIEW_SITE: '${{ inputs.project-name }}' },
+    decide: { PROVIDER: "${{ steps.mode.outputs.mode == 'workers' && 'Cloudflare Workers' || 'Cloudflare' }}" },
+    outputs: {
+      deployed: "${{ (steps.deploy.outputs.deploy-url != '' || steps.deploy-workers.outputs.deploy-url != '') && 'true' || 'false' }}",
+      'deploy-url': '${{ steps.deploy.outputs.deploy-url || steps.deploy-workers.outputs.deploy-url }}',
+      'deployment-url': '${{ steps.deploy.outputs.deployment-url || steps.deploy-workers.outputs.deployment-url }}',
+    },
+    comment: {
+      PROVIDER: "${{ steps.mode.outputs.mode == 'workers' && 'workers' || 'cloudflare' }}",
+      PREVIEW_SITE: '${{ steps.check-inputs.outputs.site }}',
+      DEPLOY_URL: '${{ steps.deploy.outputs.deploy-url || steps.deploy-workers.outputs.deploy-url }}',
+      DEPLOYMENT_URL: '${{ steps.deploy.outputs.deployment-url || steps.deploy-workers.outputs.deployment-url }}',
+    },
     check: {
-      PLACEHOLDER: '${{ inputs.placeholder }}', DEPLOY: '${{ steps.decide.outputs.deploy }}',
+      MODE: '${{ steps.mode.outputs.mode }}',
+      PLACEHOLDER: '${{ inputs.placeholder }}', DEPLOY: '${{ steps.decide.outputs.deploy }}', ALIAS: '${{ steps.decide.outputs.alias }}',
       HAVE_TOKEN: "${{ inputs.cloudflare-api-token != '' }}", HAVE_ACCOUNT_ID: "${{ inputs.cloudflare-account-id != '' }}", HAVE_BUILD_DIR: "${{ inputs.build-dir != '' }}",
-      PROJECT_NAME: '${{ inputs.project-name }}', BUILD_DIR: '${{ inputs.build-dir }}', LECTURES_DIR: '${{ inputs.lectures-dir }}',
+      WORKER_NAME: '${{ inputs.worker-name }}', ACCOUNT_SUBDOMAIN: '${{ inputs.account-subdomain }}', PROJECT_NAME: '${{ inputs.project-name }}',
+      DISPATCH_ALIAS: '${{ inputs.dispatch-alias }}', BUILD_DIR: '${{ inputs.build-dir }}', LECTURES_DIR: '${{ inputs.lectures-dir }}',
       TOC_FILE: '${{ inputs.toc-file }}', COMMENT_KEY: '${{ inputs.comment-key }}',
+    },
+    if: {
+      mode: '',
+      deploy: "steps.decide.outputs.deploy == 'true' && inputs.placeholder != 'true' && steps.mode.outputs.mode == 'pages'",
+      'deploy-workers': "steps.decide.outputs.deploy == 'true' && inputs.placeholder != 'true' && steps.mode.outputs.mode == 'workers'",
+      'comment-script': "steps.decide.outputs.deploy == 'true' && github.event_name == 'pull_request' && (inputs.placeholder == 'true' || steps.deploy.outputs.deploy-url != '' || steps.deploy-workers.outputs.deploy-url != '')",
+      comment: "steps.decide.outputs.deploy == 'true' && github.event_name == 'pull_request' && (inputs.placeholder == 'true' || steps.deploy.outputs.deploy-url != '' || steps.deploy-workers.outputs.deploy-url != '')",
     },
   },
   'preview-workers': {
+    decide: { PROVIDER: 'Cloudflare Workers' },
+    outputs: {
+      deployed: "${{ steps.deploy.outputs.deploy-url != '' && 'true' || 'false' }}",
+      'deploy-url': '${{ steps.deploy.outputs.deploy-url }}',
+      'deployment-url': '${{ steps.deploy.outputs.deployment-url }}',
+    },
     comment: { PREVIEW_SITE: '${{ steps.check-inputs.outputs.site }}' },
     check: {
       PLACEHOLDER: '${{ inputs.placeholder }}', DEPLOY: '${{ steps.decide.outputs.deploy }}', ALIAS: '${{ steps.decide.outputs.alias }}',
@@ -796,7 +889,7 @@ async function main() {
       for (const [key, want] of Object.entries({ ...WIRING.common.comment, ...WIRING[action].comment })) {
         if (s.comment.env[key] !== want) problems.push(`comment env ${key} is [${s.comment.env[key]}], not [${want}]`);
       }
-      for (const [id, want] of Object.entries(WIRING.common.if)) {
+      for (const [id, want] of Object.entries({ ...WIRING.common.if, ...WIRING[action].if })) {
         if (s.if[id] !== want) problems.push(`step ${id}'s if is [${s.if[id]}], not [${want}]`);
       }
       for (const [key, want] of Object.entries(WIRING.common.detect)) {
@@ -805,6 +898,13 @@ async function main() {
       const want = WIRING[action].check;
       for (const key of new Set([...Object.keys(want), ...Object.keys(s.check.env)])) {
         if (s.check.env[key] !== want[key]) problems.push(`check-inputs env ${key} is [${s.check.env[key]}], not [${want[key]}]`);
+      }
+      for (const [key, want] of Object.entries(WIRING[action].decide)) {
+        if (s.decide.env[key] !== want) problems.push(`decide env ${key} is [${s.decide.env[key]}], not [${want}]`);
+      }
+      const outputs = { ...WIRING.common.outputs, ...WIRING[action].outputs };
+      for (const key of new Set([...Object.keys(outputs), ...Object.keys(s.outputs)])) {
+        if (s.outputs[key] !== outputs[key]) problems.push(`output ${key}'s value is [${s.outputs[key]}], not [${outputs[key]}]`);
       }
       if (problems.length) throw new Error(problems.join('; '));
     });
@@ -823,7 +923,7 @@ async function main() {
   }
 
   for (const g of [...GOLDEN, ...WORKERS]) {
-    await check(`${g.action}: renders ${g.name}.md, after the marker`, async () => {
+    await check(`${g.action}: renders ${g.fixture || g.name}.md${g.fixture ? ` in ${providerOf(g)} mode` : ''}, after the marker`, async () => {
       const result = await runGolden(g, []);
       const w = oneWrite(result);
       if (w.op !== 'create') throw new Error(`expected a new comment, got ${w.op} ${w.id}`);
@@ -834,7 +934,7 @@ async function main() {
   }
 
   for (const g of PENDING) {
-    await check(`${g.action}: the placeholder renders ${g.name}.md, after the marker`, async () => {
+    await check(`${g.action}: the placeholder renders ${g.fixture || g.name}.md${g.fixture ? ` in ${providerOf(g)} mode` : ''}, after the marker`, async () => {
       const w = oneWrite(await runGolden(g, []));
       if (w.op !== 'create') throw new Error(`expected a new comment, got ${w.op} ${w.id}`);
       const want = after(g.name);
@@ -863,7 +963,7 @@ async function main() {
 
   // comment-key and toc-file (#336).
   for (const g of KEYED) {
-    await check(`${g.action}: renders ${g.name}.md, after its marker`, async () => {
+    await check(`${g.action}: renders ${g.fixture || g.name}.md${g.fixture ? ` in ${providerOf(g)} mode` : ''}, after its marker`, async () => {
       const result = await runGolden(g, []);
       const w = oneWrite(result);
       if (w.op !== 'create') throw new Error(`expected a new comment, got ${w.op} ${w.id}`);
@@ -873,7 +973,7 @@ async function main() {
   }
 
   for (const g of KEYED_PENDING) {
-    await check(`${g.action}: the placeholder renders ${g.name}.md, after its marker`, async () => {
+    await check(`${g.action}: the placeholder renders ${g.fixture || g.name}.md${g.fixture ? ` in ${providerOf(g)} mode` : ''}, after its marker`, async () => {
       const w = oneWrite(await runGolden(g, []));
       if (w.op !== 'create') throw new Error(`expected a new comment, got ${w.op} ${w.id}`);
       if (w.body !== after(g.name)) throw new Error(difference(after(g.name), w.body));

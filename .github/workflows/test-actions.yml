@@ -5205,6 +5205,17 @@ jobs:
 
           node scripts/write-wrangler-config.js "$dir/harness.wrangler.jsonc" harness-worker "$RUNNER_TEMP/site"
           cat "$dir/harness.wrangler.jsonc"
+          # The writer's default, which deploy-cloudflare deploys with, gives
+          # its assets only their directory: not_found_handling is a
+          # preview's, with --404-page (#402).
+          node -e '
+            const c = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8").replace(/^\/\/.*\n/, ""));
+            const keys = Object.keys(c.assets).join(",");
+            if (keys !== "directory") {
+              console.log("::error::the config deploy-cloudflare deploys with gives its assets [" + keys + "], not [directory] alone");
+              process.exit(1);
+            }
+          ' "$dir/harness.wrangler.jsonc"
 
           wrangler="$dir/node_modules/.bin/wrangler"
           "$wrangler" deploy --config "$dir/harness.wrangler.jsonc" --message "harness" --dry-run 2>&1 | tee "$RUNNER_TEMP/deploy.log"
@@ -8018,10 +8029,16 @@ jobs:
     #   - the bash step that finds the script, from the action's directory;
     #   - the github-script body, called as actions/github-script calls it,
     #     with the step's env.
+    # It also pins the wiring the cases take for granted: each step's
+    # condition and env, the decision's PROVIDER, and each output's value,
+    # which in preview-cloudflare reads both modes' deploy steps (#402),
+    # since no other job can see a Workers-mode deploy-url.
     # It asserts that each deploy's comment renders as v0.14.0's inline
     # scripts rendered it, after one hidden marker line (those fixtures are
     # their bodies), and preview-workers' as its own fixtures, which came
-    # after (#145); that the placeholder's comment lists the lectures by
+    # after (#145), as preview-cloudflare's Workers mode does too, while its
+    # Pages mode renders the cloudflare ones (#402); that the placeholder's
+    # comment lists the lectures by
     # change detection's rules, and that the deploy's comment then replaces
     # it, never the other way round for one commit; that the action updates
     # its own comment however many come before it, and never anyone else's;
@@ -8054,16 +8071,20 @@ jobs:
           steps = {}
           for d in sys.argv[1:]:
               with open(os.path.join(d, 'action.yml')) as f:
-                  by_id = {s['id']: s for s in yaml.safe_load(f)['runs']['steps'] if 'id' in s}
+                  action = yaml.safe_load(f)
+              by_id = {s['id']: s for s in action['runs']['steps'] if 'id' in s}
               check, resolve, comment = by_id['check-inputs'], by_id['comment-script'], by_id['comment']
               steps[d] = {
                   'dir': os.path.abspath(d),
                   'check': {'shell': check['shell'], 'env': check['env'], 'run': check['run']},
                   'detect': {'env': by_id['detect-changes']['env']},
+                  'decide': {'env': by_id['decide']['env']},
                   'resolve': {'shell': resolve['shell'], 'run': resolve['run']},
                   'comment': {'uses': comment['uses'], 'env': comment['env'], 'with': comment['with']},
                   # Each step's condition, by id, '' for none.
                   'if': {k: str(s.get('if', '')) for k, s in by_id.items()},
+                  # Each output's value expression, by name.
+                  'outputs': {k: str(o.get('value', '')) for k, o in action['outputs'].items()},
               }
           json.dump(steps, sys.stdout)
           PY
@@ -8072,7 +8093,7 @@ jobs:
         run: node .github/fixtures/preview-comment/test.cjs "$RUNNER_TEMP/comment-steps.json"
 
   preview-cloudflare-url:
-    # #216: preview-cloudflare builds deploy-url on the pages.dev address the
+    # #216: preview-cloudflare, in Pages mode, builds deploy-url on the pages.dev address the
     # project is served at, which Cloudflare keeps apart from the project's
     # name, and takes that address from the deployment's URL in wrangler's
     # record of the deploy. A real deploy needs a Cloudflare token, so this
@@ -8092,7 +8113,7 @@ jobs:
     #     passing, with nothing of the URL in GITHUB_OUTPUT;
     #   - a failed deploy failing the step, with no outputs.
     # The release canary runs the real wrangler, against qe-preview-canary.
-    name: 'preview-cloudflare: deploy-url is built on the address the deployment is served at'
+    name: 'preview-cloudflare: in Pages mode, deploy-url is built on the address the deployment is served at'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     needs: gate
@@ -8247,15 +8268,335 @@ jobs:
           [ "$bad" -eq 0 ]
           echo "✅ preview-cloudflare builds deploy-url on the address in wrangler's record, and falls back to <project-name>.pages.dev with a warning ($n cases)"
 
+  preview-cloudflare-modes:
+    # #402: preview-cloudflare deploys to a Worker or to a Pages project, and
+    # its first step, `mode`, chooses which from the names the call gives:
+    # worker-name and account-subdomain mean Workers mode, project-name Pages
+    # mode, and platform, when it is given, must agree. This job runs that
+    # step's script on its own, for every combination of platform and names,
+    # with the error each refusal gives and the notice Pages mode prints; and
+    # preview-workers' deprecation warning. Then the action itself: each mode
+    # rule must fail it before anything is installed, on any event, and a
+    # Workers-mode call must install wrangler exactly when it will deploy, and
+    # put it on the job's PATH, as Pages mode does. preview-cloudflare-url,
+    # preview-workers-url and preview-comment test each mode's deploy and
+    # comment, and preview-wiring the existing Pages calls.
+    name: 'preview-cloudflare: the call''s names choose Workers or Pages, and a call that mixes them fails first'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: gate
+    if: needs.gate.outputs.relevant == 'true'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # The Node the manual tells hosted-runner callers to set up, for the
+      # Workers-mode call's wrangler.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      # PyYAML, at the pin in scripts/requirements.txt, as the gate installs it.
+      - name: Read the mode step, and preview-workers' warning
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check --quiet -r scripts/requirements.txt
+          "$RUNNER_TEMP/venv/bin/python" - "$RUNNER_TEMP/steps" <<'PY'
+          import os, sys, yaml
+          out = sys.argv[1]
+          os.makedirs(out)
+          for action, step_id in (('preview-cloudflare', 'mode'), ('preview-workers', 'deprecated')):
+              with open(os.path.join(action, 'action.yml')) as f:
+                  steps = yaml.safe_load(f)['runs']['steps']
+              # Each is its action's first step, so it runs before anything else.
+              assert steps[0].get('id') == step_id, f"{action}'s first step is [{steps[0].get('id')}], not {step_id}"
+              assert steps[0]['shell'] == 'bash', steps[0]['shell']
+              with open(os.path.join(out, f'{step_id}.sh'), 'w') as f:
+                  f.write(steps[0]['run'])
+              # The names the step reads from env, each of which the cases set.
+              with open(os.path.join(out, f'{step_id}.env'), 'w') as f:
+                  f.write(' '.join(sorted(steps[0].get('env', {}))) + '\n')
+          PY
+
+      - name: Run the mode step for each combination of platform and names
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/steps"
+          want="HAVE_ACCOUNT_SUBDOMAIN HAVE_PROJECT_NAME HAVE_WORKER_NAME PLATFORM"
+          got=$(cat "$d/mode.env")
+          [ "$got" = "$want" ] || { echo "::error::the mode step reads [$got] from env, and this job sets [$want]"; exit 1; }
+
+          bad=0 n=0
+          # Whether the case's names include this one, as the step's HAVE_*.
+          has() { case "$given" in *"$1"*) echo true ;; *) echo false ;; esac; }
+          # The names given are w (worker-name), s (account-subdomain) and p
+          # (project-name), or - for none. A case that passes wants `mode`
+          # written, and Pages mode's notice exactly when the mode is pages;
+          # one that fails wants one error, matching the pattern, and no
+          # output. \n in platform is a line break.
+          # name|platform|names|the step's exit|mode|pattern
+          while IFS='|' read -r name platform given want_code want_mode pattern; do
+            case "$name" in '' | '#'*) continue ;; esac
+            n=$((n + 1))
+            platform=$(printf '%b' "$platform")
+            c="$RUNNER_TEMP/cases/$name"
+            mkdir -p "$c"
+            : > "$c/output"
+            set +e
+            env GITHUB_OUTPUT="$c/output" GITHUB_ACTION_PATH="$PWD/preview-cloudflare" \
+              PLATFORM="$platform" HAVE_WORKER_NAME="$(has w)" HAVE_ACCOUNT_SUBDOMAIN="$(has s)" HAVE_PROJECT_NAME="$(has p)" \
+              bash --noprofile --norc -eo pipefail "$d/mode.sh" > "$c/stdout" 2>&1
+            got_code=$?
+            set -e
+
+            problems=()
+            [ "$got_code" = "$want_code" ] || problems+=("the step exited $got_code, expected $want_code")
+            want_output=""
+            [ -z "$want_mode" ] || want_output="mode=$want_mode"
+            got_output=$(cat "$c/output")
+            [ "$got_output" = "$want_output" ] || problems+=("GITHUB_OUTPUT holds [${got_output//$'\n'/, }], expected [$want_output]")
+            errors=$(grep -c '^::error::' "$c/stdout" || true)
+            notices=$(grep -c "^::notice::Cloudflare Pages is preview-cloudflare's legacy mode\. Workers mode previews on a Cloudflare Worker instead" "$c/stdout" || true)
+            if [ "$want_code" -eq 0 ]; then
+              [ "$errors" -eq 0 ] || problems+=("$errors errors, expected none")
+              want_notices=0
+              [ "$want_mode" != pages ] || want_notices=1
+              [ "$notices" -eq "$want_notices" ] || problems+=("$notices legacy notices, expected $want_notices")
+            else
+              [ "$errors" -eq 1 ] || problems+=("$errors errors, expected one")
+              grep -Eq "$pattern" "$c/stdout" || problems+=("no line matches [$pattern]")
+              [ "$notices" -eq 0 ] || problems+=("a legacy notice, on a call that fails")
+            fi
+            ! grep -q '^::warning::harness-402' "$c/stdout" || problems+=("a line break in platform started a workflow command")
+            if [ "${#problems[@]}" -gt 0 ]; then
+              echo "::group::$name: the step's output"
+              sed 's/^/  | /' "$c/stdout"
+              echo "::endgroup::"
+              for p in "${problems[@]}"; do echo "::error::$name: $p"; done
+              bad=1
+            else
+              echo "✓ $name: exit $got_code${want_mode:+, mode $want_mode}"
+            fi
+          done <<'CASES'
+          workers-from-names||ws|0|workers|
+          pages-from-name||p|0|pages|
+          workers-as-platform-says|workers|ws|0|workers|
+          pages-as-platform-says|pages|p|0|pages|
+          platform-pages-with-workers-names|pages|ws|1||^::error::platform is pages, and this call gives worker-name and account-subdomain, which only Workers mode takes\. To deploy to the Pages project, give project-name in place of worker-name and account-subdomain; to deploy to a Worker, set platform to workers, or leave it empty\.$
+          platform-pages-with-a-workers-input|pages|sp|1||^::error::platform is pages, and this call gives account-subdomain, which only Workers mode takes\. To deploy to the Pages project, give project-name in place of account-subdomain;
+          platform-workers-with-project-name|workers|p|1||^::error::platform is workers, and this call gives project-name, which only Pages mode takes\. To deploy to a Worker, give worker-name and account-subdomain in place of project-name; to deploy to the Pages project, set platform to pages, or leave it empty\.$
+          platform-workers-with-every-name|workers|wsp|1||^::error::platform is workers, and this call gives project-name, which only Pages mode takes\.
+          both-names||wsp|1||^::error::This call gives worker-name and account-subdomain, which only Workers mode takes, and project-name, which only Pages mode takes\. Give worker-name and account-subdomain to deploy to a Worker, or project-name alone to deploy to a Pages project\.$
+          a-workers-input-and-project-name||sp|1||^::error::This call gives account-subdomain, which only Workers mode takes, and project-name, which only Pages mode takes\.
+          neither||-|1||^::error::This call gives no worker-name, account-subdomain or project-name, so there is nowhere to deploy\. Give worker-name and account-subdomain to deploy to a Worker, or project-name to deploy to a Pages project\.$
+          worker-name-alone||w|1||^::error::Workers mode needs worker-name and account-subdomain, and this call has no account-subdomain\.$
+          account-subdomain-alone||s|1||^::error::Workers mode needs worker-name and account-subdomain, and this call has no worker-name\.$
+          platform-workers-and-no-names|workers|-|1||^::error::Workers mode needs worker-name and account-subdomain, and this call has no worker-name and account-subdomain\.$
+          platform-pages-and-no-names|pages|-|1||^::error::Pages mode needs project-name, and this call has none\.$
+          platform-in-capitals|Workers|ws|1||^::error::platform is \[Workers\], not workers or pages\. Leave it empty to take the mode from the names given
+          platform-of-another-provider|netlify|p|1||^::error::platform is \[netlify\], not workers or pages\.
+          platform-with-a-line-break|workers\n::warning::harness-402 a line break reached the log|ws|1||^::error::platform must be a single line, got 'workers%0A::warning::harness-402 a line break reached the log'$
+          CASES
+
+          [ "$n" -eq 18 ] || { echo "::error::expected 18 cases, ran $n"; exit 1; }
+          [ "$bad" -eq 0 ]
+          echo "✅ the mode step takes the mode from the names given, refuses a platform that disagrees, both names and neither, and notes that Pages is legacy ($n cases)"
+
+      - name: "Run preview-workers' deprecation warning"
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/steps"
+          [ "$(cat "$d/deprecated.env")" = "" ] || { echo "::error::preview-workers' warning reads [$(cat "$d/deprecated.env")] from env, and should read nothing"; exit 1; }
+          out=$(GITHUB_ACTION_PATH="$PWD/preview-workers" bash --noprofile --norc -eo pipefail "$d/deprecated.sh")
+          echo "$out"
+          re="^::warning::preview-workers is deprecated, and a later release removes it: preview-cloudflare's Workers mode replaces it\. Change this step's uses: to quantecon/actions/preview-cloudflare@v0 and keep its inputs; its pull request comment stays the same\.$"
+          [[ "$out" =~ $re ]] || { echo "::error::preview-workers' first step does not print the deprecation warning, one line: [$out]"; exit 1; }
+          echo "✅ preview-workers warns, in its first step, that preview-cloudflare's Workers mode replaces it"
+
+      - name: Create a site
+        run: |
+          mkdir -p harness-site
+          echo '<h1>preview</h1>' > harness-site/index.html
+
+      # Each mode rule, on the action itself, with every other input a deploy
+      # needs and a dispatch-alias, so that on this workflow's own event it
+      # would otherwise get as far as a deploy wherever one can run.
+      - name: 'platform: pages, with worker-name and account-subdomain'
+        id: platform-disagrees
+        continue-on-error: true
+        uses: ./preview-cloudflare
+        with:
+          cloudflare-api-token: 'harness-fake-token'
+          cloudflare-account-id: '00000000000000000000000000000000'
+          platform: 'pages'
+          worker-name: 'harness-no-such-worker'
+          account-subdomain: 'quantecon-harness'
+          build-dir: 'harness-site'
+          lectures-dir: ''
+          dispatch-alias: 'dispatch-harness'
+
+      - name: 'platform: workers, with project-name besides the Worker'
+        id: other-mode-input
+        continue-on-error: true
+        uses: ./preview-cloudflare
+        with:
+          cloudflare-api-token: 'harness-fake-token'
+          cloudflare-account-id: '00000000000000000000000000000000'
+          platform: 'workers'
+          worker-name: 'harness-no-such-worker'
+          account-subdomain: 'quantecon-harness'
+          project-name: 'harness-no-such-project'
+          build-dir: 'harness-site'
+          lectures-dir: ''
+          dispatch-alias: 'dispatch-harness'
+
+      - name: 'Both names, with no platform'
+        id: both-names
+        continue-on-error: true
+        uses: ./preview-cloudflare
+        with:
+          cloudflare-api-token: 'harness-fake-token'
+          cloudflare-account-id: '00000000000000000000000000000000'
+          worker-name: 'harness-no-such-worker'
+          account-subdomain: 'quantecon-harness'
+          project-name: 'harness-no-such-project'
+          build-dir: 'harness-site'
+          lectures-dir: ''
+          dispatch-alias: 'dispatch-harness'
+
+      - name: 'Neither name'
+        id: neither
+        continue-on-error: true
+        uses: ./preview-cloudflare
+        with:
+          cloudflare-api-token: 'harness-fake-token'
+          cloudflare-account-id: '00000000000000000000000000000000'
+          build-dir: 'harness-site'
+          lectures-dir: ''
+          dispatch-alias: 'dispatch-harness'
+
+      - name: 'platform neither workers nor pages'
+        id: platform-invalid
+        continue-on-error: true
+        uses: ./preview-cloudflare
+        with:
+          cloudflare-api-token: 'harness-fake-token'
+          cloudflare-account-id: '00000000000000000000000000000000'
+          platform: 'Workers'
+          worker-name: 'harness-no-such-worker'
+          account-subdomain: 'quantecon-harness'
+          build-dir: 'harness-site'
+          lectures-dir: ''
+          dispatch-alias: 'dispatch-harness'
+
+      # As preview-workers' case in preview-wiring: valid on its own, but too
+      # long with this worker-name, which is 35 characters.
+      - name: 'Workers mode: dispatch-alias too long for the Worker'
+        id: workers-alias-too-long
+        continue-on-error: true
+        uses: ./preview-cloudflare
+        with:
+          cloudflare-api-token: 'harness-fake-token'
+          cloudflare-account-id: '00000000000000000000000000000000'
+          worker-name: 'harness-no-such-worker-abcdefghijkl'
+          account-subdomain: 'quantecon-harness'
+          build-dir: 'harness-site'
+          lectures-dir: ''
+          dispatch-alias: 'dispatch-abcdefghijklmnopqrs'
+
+      - name: Assert each mode rule failed the action before any install
+        env:
+          RESULTS: |
+            platform disagrees|${{ steps.platform-disagrees.outcome }}|${{ steps.platform-disagrees.outputs.deployed }}|${{ steps.platform-disagrees.outputs.deploy-url }}
+            an input from the other mode|${{ steps.other-mode-input.outcome }}|${{ steps.other-mode-input.outputs.deployed }}|${{ steps.other-mode-input.outputs.deploy-url }}
+            both names|${{ steps.both-names.outcome }}|${{ steps.both-names.outputs.deployed }}|${{ steps.both-names.outputs.deploy-url }}
+            neither name|${{ steps.neither.outcome }}|${{ steps.neither.outputs.deployed }}|${{ steps.neither.outputs.deploy-url }}
+            platform invalid|${{ steps.platform-invalid.outcome }}|${{ steps.platform-invalid.outputs.deployed }}|${{ steps.platform-invalid.outputs.deploy-url }}
+            Workers mode, alias too long|${{ steps.workers-alias-too-long.outcome }}|${{ steps.workers-alias-too-long.outputs.deployed }}|${{ steps.workers-alias-too-long.outputs.deploy-url }}
+        run: |
+          set -euo pipefail
+          bad=0 n=0
+          while IFS='|' read -r case outcome deployed url; do
+            [ -n "$case" ] || continue
+            n=$((n + 1))
+            if [ "$outcome" != "failure" ] || [ "$deployed" != "false" ] || [ -n "$url" ]; then
+              echo "::error::$case: expected outcome=failure, deployed=false and no deploy-url, got outcome=[$outcome] deployed=[$deployed] deploy-url=[$url]"
+              bad=1
+            elif compgen -G "$RUNNER_TEMP/preview-cloudflare.*" > /dev/null; then
+              echo "::error::$case: $(compgen -G "$RUNNER_TEMP/preview-cloudflare.*") exists, so a call that breaks a mode rule got as far as the CLI install"
+              bad=1
+            else
+              echo "✓ $case: refused before installing the CLI"
+            fi
+          done <<< "$RESULTS"
+          [ "$n" -eq 6 ] || { echo "::error::expected 6 cases, read $n"; exit 1; }
+          [ "$bad" -eq 0 ]
+          echo "✅ a call that breaks a mode rule fails preview-cloudflare before anything is installed"
+
+      # A valid Workers-mode call, on this workflow's own event. On a pull
+      # request the alias is ignored and the target is pr-<number>.
+      - name: 'Workers mode: on this event, with a valid dispatch-alias'
+        id: workers
+        continue-on-error: true
+        uses: ./preview-cloudflare
+        with:
+          cloudflare-api-token: 'harness-fake-token'
+          cloudflare-account-id: '00000000000000000000000000000000'
+          worker-name: 'harness-no-such-worker'
+          account-subdomain: 'quantecon-harness'
+          build-dir: 'harness-site'
+          lectures-dir: ''
+          dispatch-alias: 'dispatch-harness'
+
+      - name: Assert Workers mode installed wrangler exactly when it was going to deploy, on the job's PATH
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          ACTOR: ${{ github.actor }}
+          REPOSITORY: ${{ github.repository }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          OUTCOME: ${{ steps.workers.outcome }}
+          DEPLOYED: ${{ steps.workers.outputs.deployed }}
+          DEPLOY_URL: ${{ steps.workers.outputs.deploy-url }}
+        run: |
+          set -euo pipefail
+          # As in preview-wiring: a pull request from this repository deploys
+          # to pr-<number>, and a dispatch to dispatch-harness; a fork's pull
+          # request, a push and anything by Dependabot deploy nothing.
+          want=skip
+          if [ "$ACTOR" != "dependabot[bot]" ]; then
+            case "$EVENT_NAME" in
+              pull_request) [ "$HEAD_REPO" != "$REPOSITORY" ] || want=deploy ;;
+              workflow_dispatch) want=deploy ;;
+            esac
+          fi
+          echo "event [$EVENT_NAME], actor [$ACTOR], head [$HEAD_REPO]: expecting Workers mode to $want"
+          cli=$(compgen -G "$RUNNER_TEMP/preview-cloudflare.*/bin/wrangler" || true)
+          on_path=$(command -v wrangler || true)
+          if [ "$DEPLOYED" != "false" ] || [ -n "$DEPLOY_URL" ]; then
+            echo "::error::expected deployed=false and no deploy-url with fake credentials, got deployed=[$DEPLOYED] deploy-url=[$DEPLOY_URL]"; exit 1
+          elif [ "$want" = deploy ] && { [ "$OUTCOME" != "failure" ] || [ -z "$cli" ]; }; then
+            echo "::error::expected wrangler installed and the upload to fail on the fake credentials, got outcome=[$OUTCOME] and CLI [${cli:-not installed}]"; exit 1
+          elif [ "$want" = deploy ] && [ "$on_path" != "$cli" ]; then
+            echo "::error::expected the installed wrangler first on the job's PATH, as Pages mode puts it, got [${on_path:-none}], not [$cli]"; exit 1
+          elif [ "$want" = skip ] && { [ "$OUTCOME" != "success" ] || compgen -G "$RUNNER_TEMP/preview-cloudflare.*" > /dev/null; }; then
+            echo "::error::expected success with nothing installed, got outcome=[$OUTCOME] and [$(compgen -G "$RUNNER_TEMP/preview-cloudflare.*" || echo 'nothing installed')]"; exit 1
+          fi
+          echo "✅ Workers mode: outcome=$OUTCOME, deployed=$DEPLOYED, CLI ${cli:+installed at }${cli:-not installed}${on_path:+, on PATH at $on_path}"
+
   preview-workers-url:
     # #145: preview-workers builds deploy-url from worker-name and
     # account-subdomain, as its placeholder does, and checks it against the
     # alias URL in wrangler's record of the upload, a `version-upload` line in
-    # WRANGLER_OUTPUT_FILE_PATH. A real upload needs a Cloudflare token, so
-    # this job runs the deploy step from action.yml, as preview-cloudflare-url
-    # does, with a stub in place of wrangler that prints what `versions
-    # upload` prints and appends the case's record. Each case is one of the
-    # step's promises:
+    # WRANGLER_OUTPUT_FILE_PATH. preview-cloudflare's Workers mode (#402) does
+    # the same, in its `deploy-workers` step, and writes its config with
+    # --404-page, which preview-workers' leaves out. A real upload needs a
+    # Cloudflare token, so this job runs each action's step from its
+    # action.yml, as preview-cloudflare-url does, with a stub in place of
+    # wrangler that prints what `versions upload` prints and appends the
+    # case's record. Each case, run on each action, is one of the step's
+    # promises:
     #   - deploy-url and deployment-url set when the record's alias URL is the
     #     built one, on a pull request and on a dispatch;
     #   - the step failing, with nothing in GITHUB_OUTPUT, when the record
@@ -8267,10 +8608,11 @@ jobs:
     #     .workers.dev left out of deployment-url, with a warning;
     #   - a line break in the record never starting a workflow command;
     #   - a failed upload failing the step, with no outputs.
-    # The release canary runs the real wrangler, against qe-preview-canary;
-    # preview-workers-config below checks that the pinned one still writes the
-    # record.
-    name: 'preview-workers: deploy-url is checked against the URL in wrangler''s record of the upload'
+    # The stub refuses a config that does not name the Worker and the site,
+    # and one whose not_found_handling is not the action's own.
+    # preview-workers-config below checks that the pinned wrangler accepts
+    # each config and still writes the record.
+    name: 'preview-cloudflare''s Workers mode and preview-workers: deploy-url is checked against the URL in wrangler''s record of the upload'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     needs: gate
@@ -8287,47 +8629,56 @@ jobs:
           node-version: '24'
 
       # PyYAML, at the pin in scripts/requirements.txt, as the gate installs it.
-      - name: Read the deploy step
+      - name: Read each action's upload step
         run: |
           set -euo pipefail
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check --quiet -r scripts/requirements.txt
-          "$RUNNER_TEMP/venv/bin/python" - preview-workers/action.yml "$RUNNER_TEMP/deploy" <<'PY'
+          "$RUNNER_TEMP/venv/bin/python" - "$RUNNER_TEMP/deploy" preview-workers:deploy preview-cloudflare:deploy-workers <<'PY'
           import os, sys, yaml
-          with open(sys.argv[1]) as f:
-              step = {s['id']: s for s in yaml.safe_load(f)['runs']['steps'] if 'id' in s}['deploy']
-          assert step['shell'] == 'bash', step['shell']
-          os.makedirs(sys.argv[2])
-          with open(os.path.join(sys.argv[2], 'run.sh'), 'w') as f:
-              f.write(step['run'])
-          # The names the step reads from env, each of which the cases set.
-          with open(os.path.join(sys.argv[2], 'env'), 'w') as f:
-              f.write(' '.join(sorted(step['env'])) + '\n')
+          for spec in sys.argv[2:]:
+              action, step_id = spec.split(':')
+              with open(os.path.join(action, 'action.yml')) as f:
+                  step = {s['id']: s for s in yaml.safe_load(f)['runs']['steps'] if 'id' in s}[step_id]
+              assert step['shell'] == 'bash', step['shell']
+              out = os.path.join(sys.argv[1], action)
+              os.makedirs(out)
+              with open(os.path.join(out, 'run.sh'), 'w') as f:
+                  f.write(step['run'])
+              # The names the step reads from env, each of which the cases set.
+              with open(os.path.join(out, 'env'), 'w') as f:
+                  f.write(' '.join(sorted(step['env'])) + '\n')
           PY
 
-      - name: Run it against a stub wrangler
+      - name: Run each against a stub wrangler
         run: |
           set -euo pipefail
           d="$RUNNER_TEMP/deploy"
           want="ALIAS BUILD_DIR CI CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_API_TOKEN COMMIT_SHA EVENT_NAME PR_NUMBER REF_NAME SUBDOMAIN WORKER_NAME WRANGLER WRANGLER_DIR WRANGLER_SEND_METRICS"
-          got=$(cat "$d/env")
-          [ "$got" = "$want" ] || { echo "::error::the deploy step reads [$got] from env, and this job sets [$want]"; exit 1; }
+          for action in preview-workers preview-cloudflare; do
+            got=$(cat "$d/$action/env")
+            [ "$got" = "$want" ] || { echo "::error::$action's upload step reads [$got] from env, and this job sets [$want]"; exit 1; }
+          done
           mkdir -p harness-site
           echo '<h1>preview</h1>' > harness-site/index.html
           # The step resolves build-dir the same way.
           site=$(cd harness-site && pwd -P)
 
           # wrangler versions upload, as the step runs it: it refuses any other
-          # command line, and a config that does not name the Worker and the
-          # site's absolute path. Then its output, and the record it appends
-          # where WRANGLER_OUTPUT_FILE_PATH says, after the session line it
-          # writes first.
+          # command line, a config that does not name the Worker and the site's
+          # absolute path, and one whose not_found_handling is not
+          # STUB_NOT_FOUND's, none when that is empty. Then its output, and the
+          # record it appends where WRANGLER_OUTPUT_FILE_PATH says, after the
+          # session line it writes first.
           cat > "$d/wrangler" <<'STUB'
           #!/usr/bin/env bash
           want=(versions upload --config "$STUB_CONFIG" --preview-alias "$STUB_PREVIEW_ALIAS" --message "$STUB_MESSAGE")
           [ "$*" = "${want[*]}" ] || { echo "stub: expected [${want[*]}], got [$*]" >&2; exit 64; }
           grep -qF '"name": "harness-worker"' "$STUB_CONFIG" && grep -qF "\"directory\": \"$STUB_SITE\"" "$STUB_CONFIG" \
             || { echo "stub: the config does not name harness-worker and $STUB_SITE:" >&2; cat "$STUB_CONFIG" >&2; exit 64; }
+          got_not_found=$(node -e 'const c = require("fs").readFileSync(process.argv[1], "utf8").replace(/^\/\/.*\n/, ""); process.stdout.write(JSON.parse(c).assets.not_found_handling || "")' "$STUB_CONFIG")
+          [ "$got_not_found" = "$STUB_NOT_FOUND" ] \
+            || { echo "stub: the config's not_found_handling is [$got_not_found], not [$STUB_NOT_FOUND]:" >&2; cat "$STUB_CONFIG" >&2; exit 64; }
           out="${WRANGLER_OUTPUT_FILE_PATH:-}"
           echo " ⛅️ wrangler (harness stub)"
           [ -z "$out" ] || echo '{"type":"wrangler-session","version":1,"wrangler_version":"stub","command_line_args":["versions","upload"],"log_file_path":"","timestamp":"2026-11-10T00:00:00.000Z"}' >> "$out"
@@ -8365,57 +8716,60 @@ jobs:
 
           W=harness-worker.harness-sub.workers.dev
           bad=0 n=0
-          # name|event|alias|record|alias URL|version URL|wrangler's exit|the step's exit|deploy-url|deployment-url|annotation
-          while IFS='|' read -r name event alias kind alias_url version_url code want_code want_deploy want_deployment want_note; do
-            case "$name" in '' | '#'*) continue ;; esac
-            n=$((n + 1))
-            c="$d/cases/$name"
-            mkdir -p "$c/wrangler"
-            : > "$c/output"
-            if [ "$event" = pull_request ]; then message="PR #5 (0123456)"; else message="$event on main (0123456)"; fi
-            set +e
-            env GITHUB_OUTPUT="$c/output" GITHUB_ACTION_PATH="$PWD/preview-workers" \
-              CLOUDFLARE_API_TOKEN=harness-not-a-token CLOUDFLARE_ACCOUNT_ID=00000000000000000000000000000000 \
-              WRANGLER_SEND_METRICS=false CI=true \
-              ALIAS="$alias" EVENT_NAME="$event" PR_NUMBER=5 REF_NAME=main COMMIT_SHA="$SHA" \
-              WORKER_NAME=harness-worker SUBDOMAIN=harness-sub BUILD_DIR=harness-site \
-              WRANGLER="$d/wrangler" WRANGLER_DIR="$c/wrangler" \
-              STUB_CONFIG="$c/wrangler/harness-worker.wrangler.jsonc" STUB_PREVIEW_ALIAS="$alias" STUB_MESSAGE="$message" \
-              STUB_SITE="$site" STUB_EXIT="$code" STUB_RECORD="$(record "$kind" "$alias_url" "$version_url")" \
-              bash --noprofile --norc -eo pipefail "$d/run.sh" > "$c/stdout" 2>&1
-            got_code=$?
-            set -e
+          # Each action, and the not_found_handling its config must have.
+          for spec in preview-workers: preview-cloudflare:404-page; do
+            action=${spec%%:*} not_found=${spec#*:}
+            # name|event|alias|record|alias URL|version URL|wrangler's exit|the step's exit|deploy-url|deployment-url|annotation
+            while IFS='|' read -r name event alias kind alias_url version_url code want_code want_deploy want_deployment want_note; do
+              case "$name" in '' | '#'*) continue ;; esac
+              n=$((n + 1))
+              c="$d/cases/$action/$name"
+              mkdir -p "$c/wrangler"
+              : > "$c/output"
+              if [ "$event" = pull_request ]; then message="PR #5 (0123456)"; else message="$event on main (0123456)"; fi
+              set +e
+              env GITHUB_OUTPUT="$c/output" GITHUB_ACTION_PATH="$PWD/$action" \
+                CLOUDFLARE_API_TOKEN=harness-not-a-token CLOUDFLARE_ACCOUNT_ID=00000000000000000000000000000000 \
+                WRANGLER_SEND_METRICS=false CI=true \
+                ALIAS="$alias" EVENT_NAME="$event" PR_NUMBER=5 REF_NAME=main COMMIT_SHA="$SHA" \
+                WORKER_NAME=harness-worker SUBDOMAIN=harness-sub BUILD_DIR=harness-site \
+                WRANGLER="$d/wrangler" WRANGLER_DIR="$c/wrangler" \
+                STUB_CONFIG="$c/wrangler/harness-worker.wrangler.jsonc" STUB_PREVIEW_ALIAS="$alias" STUB_MESSAGE="$message" \
+                STUB_SITE="$site" STUB_NOT_FOUND="$not_found" STUB_EXIT="$code" STUB_RECORD="$(record "$kind" "$alias_url" "$version_url")" \
+                bash --noprofile --norc -eo pipefail "$d/$action/run.sh" > "$c/stdout" 2>&1
+              got_code=$?
+              set -e
 
-            want_output=""
-            [ "$want_code" -ne 0 ] || want_output=$(printf 'deploy-url=%s\ndeployment-url=%s' "$want_deploy" "$want_deployment")
-            got_output=$(cat "$c/output")
-            count() { grep -c "$1" "$c/stdout" || true; }
-            got_notes=""
-            [ "$(count '^::warning::wrangler wrote no record of the upload')" = 0 ] || got_notes="$got_notes no-record"
-            [ "$(count "^::warning::wrangler's record of the upload gives no version URL")" = 0 ] || got_notes="$got_notes version"
-            [ "$(count '^::error::Cloudflare serves this preview at ')" = 0 ] || got_notes="$got_notes mismatch"
-            [ "$(count '^::error::wrangler uploaded the version, but Cloudflare named no preview URL')" = 0 ] || got_notes="$got_notes previews-off"
-            [ "$(count '^::error::wrangler versions upload failed (exit 1)')" = 0 ] || got_notes="$got_notes failed"
-            got_notes=${got_notes# }
-            problems=()
-            [ "$got_code" = "$want_code" ] || problems+=("the step exited $got_code, expected $want_code")
-            # On one line each, for the annotation. Plain assignments, as in
-            # scripts/workflow-command.sh.
-            shown_got=${got_output//$'\n'/, }
-            shown_want=${want_output//$'\n'/, }
-            [ "$got_output" = "$want_output" ] || problems+=("GITHUB_OUTPUT holds [$shown_got], expected [$shown_want]")
-            [ "${got_notes:-none}" = "$want_note" ] || problems+=("annotations [${got_notes:-none}], expected [$want_note]")
-            ! grep -q '^::warning::harness-145' "$c/stdout" || problems+=("a line break in the record started a workflow command")
-            if [ "${#problems[@]}" -gt 0 ]; then
-              echo "::group::$name: the step's output"
-              sed 's/^/  | /' "$c/stdout"
-              echo "::endgroup::"
-              for p in "${problems[@]}"; do echo "::error::$name: $p"; done
-              bad=1
-            else
-              echo "✓ $name: exit $got_code, deploy-url [$want_deploy], deployment-url [$want_deployment], annotation: $want_note"
-            fi
-          done <<CASES
+              want_output=""
+              [ "$want_code" -ne 0 ] || want_output=$(printf 'deploy-url=%s\ndeployment-url=%s' "$want_deploy" "$want_deployment")
+              got_output=$(cat "$c/output")
+              count() { grep -c "$1" "$c/stdout" || true; }
+              got_notes=""
+              [ "$(count '^::warning::wrangler wrote no record of the upload')" = 0 ] || got_notes="$got_notes no-record"
+              [ "$(count "^::warning::wrangler's record of the upload gives no version URL")" = 0 ] || got_notes="$got_notes version"
+              [ "$(count '^::error::Cloudflare serves this preview at ')" = 0 ] || got_notes="$got_notes mismatch"
+              [ "$(count '^::error::wrangler uploaded the version, but Cloudflare named no preview URL')" = 0 ] || got_notes="$got_notes previews-off"
+              [ "$(count '^::error::wrangler versions upload failed (exit 1)')" = 0 ] || got_notes="$got_notes failed"
+              got_notes=${got_notes# }
+              problems=()
+              [ "$got_code" = "$want_code" ] || problems+=("the step exited $got_code, expected $want_code")
+              # On one line each, for the annotation. Plain assignments, as in
+              # scripts/workflow-command.sh.
+              shown_got=${got_output//$'\n'/, }
+              shown_want=${want_output//$'\n'/, }
+              [ "$got_output" = "$want_output" ] || problems+=("GITHUB_OUTPUT holds [$shown_got], expected [$shown_want]")
+              [ "${got_notes:-none}" = "$want_note" ] || problems+=("annotations [${got_notes:-none}], expected [$want_note]")
+              ! grep -q '^::warning::harness-145' "$c/stdout" || problems+=("a line break in the record started a workflow command")
+              if [ "${#problems[@]}" -gt 0 ]; then
+                echo "::group::$action, $name: the step's output"
+                sed 's/^/  | /' "$c/stdout"
+                echo "::endgroup::"
+                for p in "${problems[@]}"; do echo "::error::$action, $name: $p"; done
+                bad=1
+              else
+                echo "✓ $action, $name: exit $got_code, deploy-url [$want_deploy], deployment-url [$want_deployment], annotation: $want_note"
+              fi
+            done <<CASES
           match|pull_request|pr-5|v1|https://pr-5-$W|https://8815c202-$W|0|0|https://pr-5-$W|https://8815c202-$W|none
           match-dispatch|workflow_dispatch|dispatch-harness|v1|https://dispatch-harness-$W|https://8815c202-$W|0|0|https://dispatch-harness-$W|https://8815c202-$W|none
           other-subdomain|pull_request|pr-5|v1|https://pr-5-harness-worker.harness-other.workers.dev|https://8815c202-harness-worker.harness-other.workers.dev|0|1|||mismatch
@@ -8430,22 +8784,26 @@ jobs:
           version-line-break|pull_request|pr-5|v1|https://pr-5-$W|https://8815c202-$W\\n::warning::harness-145 a line break reached the log|0|0|https://pr-5-$W||version
           upload-fails|pull_request|pr-5|none|||1|1|||failed
           CASES
+          done
 
-          [ "$n" -eq 13 ] || { echo "::error::expected 13 cases, ran $n"; exit 1; }
+          [ "$n" -eq 26 ] || { echo "::error::expected 13 cases for each of the two actions, ran $n"; exit 1; }
           [ "$bad" -eq 0 ]
-          echo "✅ preview-workers sets deploy-url only when wrangler's record of the upload names it, fails when the record names another or none, and warns when there is no record ($n cases)"
+          echo "✅ preview-cloudflare's Workers mode and preview-workers each set deploy-url only when wrangler's record of the upload names it, fail when the record names another or none, and warn when there is no record ($n cases)"
 
   preview-workers-config:
     # #145: preview-workers writes its config with scripts/write-wrangler-config.js,
     # as deploy-cloudflare does, and checks its URLs against the
     # `version-upload` record that wrangler appends to WRANGLER_OUTPUT_FILE_PATH.
-    # Its own lockfile, the same writer and the same flags as the action, with
-    # --dry-run, so no account is needed: a dry run writes the record too,
-    # with no version or URLs. This is the check a Dependabot bump of wrangler
-    # in preview-workers/package-lock.json runs against: one that dropped a
-    # config key, or renamed the record or changed its version, would leave
-    # every caller on the step's warning.
-    name: 'preview-workers: the pinned wrangler accepts the generated config, and writes its record of the upload'
+    # preview-cloudflare's Workers mode (#402) does the same with its own
+    # lockfile, and writes the config with --404-page, so that a preview
+    # answers a missing page with the site's 404.html and a 404 status. For
+    # each, its own lockfile, the same writer and the same flags as the
+    # action, with --dry-run, so no account is needed: a dry run writes the
+    # record too, with no version or URLs. This is the check a Dependabot bump
+    # of wrangler in either lockfile runs against: one that dropped a config
+    # key, or renamed the record or changed its version, would leave every
+    # caller on the step's warning.
+    name: 'preview-cloudflare''s Workers mode and preview-workers: the pinned wrangler accepts the generated config, and writes its record of the upload'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     needs: gate
@@ -8460,42 +8818,56 @@ jobs:
           node-version: '24'
           package-manager-cache: false
 
-      - name: Dry-run a preview upload
+      - name: Dry-run a preview upload with each action's lockfile and config
         env:
           CI: 'true'
           WRANGLER_SEND_METRICS: 'false'
         run: |
           set -euo pipefail
-          dir="$RUNNER_TEMP/wrangler-check"
-          mkdir -p "$dir" "$RUNNER_TEMP/site"
-          cp preview-workers/package.json preview-workers/package-lock.json "$dir/"
-          npm ci --prefix "$dir" --no-audit --no-fund
+          mkdir -p "$RUNNER_TEMP/site"
           echo '<h1>ok</h1>' > "$RUNNER_TEMP/site/index.html"
+          echo '<h1>not found</h1>' > "$RUNNER_TEMP/site/404.html"
+          # action:the writer's option:the not_found_handling the config must have
+          for spec in preview-workers:: preview-cloudflare:--404-page:404-page; do
+            IFS=: read -r action option not_found <<< "$spec"
+            echo "::group::$action"
+            dir="$RUNNER_TEMP/wrangler-check/$action"
+            mkdir -p "$dir"
+            cp "$action/package.json" "$action/package-lock.json" "$dir/"
+            npm ci --prefix "$dir" --no-audit --no-fund
 
-          node scripts/write-wrangler-config.js "$dir/harness.wrangler.jsonc" harness-worker "$RUNNER_TEMP/site"
-          cat "$dir/harness.wrangler.jsonc"
+            # shellcheck disable=SC2086 # option is one word, or none
+            node scripts/write-wrangler-config.js "$dir/harness.wrangler.jsonc" harness-worker "$RUNNER_TEMP/site" $option
+            cat "$dir/harness.wrangler.jsonc"
+            got=$(node -e 'const c = require("fs").readFileSync(process.argv[1], "utf8").replace(/^\/\/.*\n/, ""); process.stdout.write(JSON.parse(c).assets.not_found_handling || "")' "$dir/harness.wrangler.jsonc")
+            [ "$got" = "$not_found" ] \
+              || { echo "::error::$action: the generated config's not_found_handling is [$got], not [$not_found]"; exit 1; }
 
-          wrangler="$dir/node_modules/.bin/wrangler"
-          record="$RUNNER_TEMP/record.ndjson"
-          WRANGLER_OUTPUT_FILE_PATH="$record" "$wrangler" versions upload --config "$dir/harness.wrangler.jsonc" \
-            --preview-alias pr-5 --message "PR #5 (0123456)" --dry-run 2>&1 | tee "$RUNNER_TEMP/upload.log"
-          # wrangler only warns on a config key it no longer knows, and a
-          # dropped key (preview_urls, say) would silently change behaviour.
-          if grep -q 'Unexpected fields' "$RUNNER_TEMP/upload.log"; then
-            echo "::error::the pinned wrangler does not recognise a key in the generated config (see 'Unexpected fields' above)"; exit 1
-          fi
-          echo "wrangler's record of the dry run:"
-          cat "$record"
-          node -e '
-            const lines = require("fs").readFileSync(process.argv[1], "utf8").split("\n").filter(Boolean);
-            const found = lines.map(l => { try { return JSON.parse(l); } catch { return null; } })
-              .filter(e => e && e.type === "version-upload");
-            if (found.length !== 1 || found[0].version !== 1 || found[0].worker_name !== "harness-worker") {
-              console.log("::error::the pinned wrangler wrote " + found.length + " version-upload records, not one of version 1 naming harness-worker; preview-workers reads version 1, and would warn on every upload");
-              process.exit(1);
-            }
-          ' "$record"
-          echo "✅ wrangler $("$wrangler" --version | tail -1) accepts the generated config for versions upload, and writes a version-upload record of version 1"
+            wrangler="$dir/node_modules/.bin/wrangler"
+            record="$dir/record.ndjson"
+            WRANGLER_OUTPUT_FILE_PATH="$record" "$wrangler" versions upload --config "$dir/harness.wrangler.jsonc" \
+              --preview-alias pr-5 --message "PR #5 (0123456)" --dry-run 2>&1 | tee "$dir/upload.log"
+            # wrangler refuses a not_found_handling it does not know, but only
+            # warns on a config key it no longer knows, and a dropped key
+            # (preview_urls or not_found_handling, say) would silently change
+            # behaviour.
+            if grep -q 'Unexpected fields' "$dir/upload.log"; then
+              echo "::error::$action: the pinned wrangler does not recognise a key in the generated config (see 'Unexpected fields' above)"; exit 1
+            fi
+            echo "wrangler's record of the dry run:"
+            cat "$record"
+            ACTION="$action" node -e '
+              const lines = require("fs").readFileSync(process.argv[1], "utf8").split("\n").filter(Boolean);
+              const found = lines.map(l => { try { return JSON.parse(l); } catch { return null; } })
+                .filter(e => e && e.type === "version-upload");
+              if (found.length !== 1 || found[0].version !== 1 || found[0].worker_name !== "harness-worker") {
+                console.log("::error::" + process.env.ACTION + ": the pinned wrangler wrote " + found.length + " version-upload records, not one of version 1 naming harness-worker; the action reads version 1, and would warn on every upload");
+                process.exit(1);
+              }
+            ' "$record"
+            echo "::endgroup::"
+            echo "✅ $action: wrangler $("$wrangler" --version | tail -1) accepts the generated config${option:+ with $option} for versions upload, and writes a version-upload record of version 1"
+          done
 
   preview-wiring:
     # What preview-decide above cannot see: that each action follows the
@@ -8877,6 +9249,7 @@ jobs:
       - preview-decide
       - preview-comment
       - preview-cloudflare-url
+      - preview-cloudflare-modes
       - preview-workers-url
       - preview-workers-config
       - preview-wiring

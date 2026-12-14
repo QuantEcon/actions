@@ -9,7 +9,7 @@ A QuantEcon lecture repository runs the actions from three workflows, which star
 - **A Jupyter Book 1 book**, by default in `lectures/`, with its `_config.yml` and `_toc.yml`.
 - **`execute_notebooks: cache`** under `execute:` in `_config.yml`. The caches depend on it: with Jupyter Book's default, `auto`, there is no execution cache to save or restore.
 - **An environment file.** In a QuantEcon container, only the packages the image lacks, passed as `environment-update`; on a standard runner, the whole Conda environment, as `environment`. See [Containers](containers.md).
-- **For previews,** a Netlify site, a Cloudflare Pages project or a Cloudflare Worker, set up as the [`preview-netlify`](actions/preview-netlify.md#setting-up-netlify), [`preview-cloudflare`](actions/preview-cloudflare.md#setting-up-cloudflare-pages) or [`preview-workers`](actions/preview-workers.md#setting-up-a-cloudflare-worker) chapter says.
+- **For previews,** a Netlify site or a Cloudflare Worker, set up as the [`preview-netlify`](actions/preview-netlify.md#setting-up-netlify) or [`preview-cloudflare`](actions/preview-cloudflare.md#setting-up-a-cloudflare-worker) chapter says. A repository that previews on a Cloudflare Pages project already keeps it, in `preview-cloudflare`'s [legacy Pages mode](actions/preview-cloudflare.md#legacy-cloudflare-pages).
 - **For publishing,** GitHub Pages, with its source set to **GitHub Actions**. A site on a Cloudflare Worker uses [`deploy-cloudflare`](actions/deploy-cloudflare.md) instead, which no template covers yet.
 
 ## Choosing the actions
@@ -18,7 +18,7 @@ A QuantEcon lecture repository runs the actions from three workflows, which star
 |---|---|
 | The cache every other build starts from | [`build-jupyter-cache`](actions/build-jupyter-cache.md), in `cache.yml` |
 | A build on a pull request or for publishing | [`setup-environment`](actions/setup-environment.md), [`restore-jupyter-cache`](actions/restore-jupyter-cache.md) and [`build-lectures`](actions/build-lectures.md), in that order |
-| A preview of each pull request | [`preview-netlify`](actions/preview-netlify.md), [`preview-cloudflare`](actions/preview-cloudflare.md) or [`preview-workers`](actions/preview-workers.md); [Netlify or Cloudflare?](actions/preview-netlify.md#netlify-or-cloudflare) compares the first two |
+| A preview of each pull request | [`preview-netlify`](actions/preview-netlify.md), or [`preview-cloudflare`](actions/preview-cloudflare.md) on a Cloudflare Worker; [Netlify or Cloudflare?](actions/preview-netlify.md#netlify-or-cloudflare) compares them. `preview-workers` is deprecated: `preview-cloudflare` replaces it |
 | The public site on GitHub Pages | [`publish-gh-pages`](actions/publish-gh-pages.md) |
 | A site on a Cloudflare Worker, private or public | [`deploy-cloudflare`](actions/deploy-cloudflare.md) |
 
@@ -47,7 +47,7 @@ Where the jobs run:
 | `deploy` | Downloads the site and deploys it as a preview, then comments on the pull request with its link and the lectures the pull request changed | The provider's secrets, `pull-requests: write` |
 | `pdf-check` | Builds the PDF from the notebooks `build` executed, and fails the pull request's checks when the LaTeX build fails | `contents: read`, no secrets |
 
-`placeholder` starts at once: it has no checkout and no container, reads the pull request's changed files from the API, and builds the preview's URL from the site's name, which it needs in `netlify-site-name`, or in `project-name` for Cloudflare. `deploy` and `pdf-check` start together when `build` has finished, so the preview never waits for the PDF. The deploy has a job of its own so that the provider's token is never in a job that runs notebook code: see [Security](security.md#each-deploy-runs-in-a-job-of-its-own). The site artifact is kept for one day; to run `deploy` again after that, use **Re-run all jobs**, which builds and uploads the site again.
+`placeholder` starts at once: it has no checkout and no container, reads the pull request's changed files from the API, and builds the preview's URL from the site's name, which it needs in `netlify-site-name`, or for Cloudflare in `worker-name` and `account-subdomain`, or `project-name` on Pages. `deploy` and `pdf-check` start together when `build` has finished, so the preview never waits for the PDF. The deploy has a job of its own so that the provider's token is never in a job that runs notebook code: see [Security](security.md#each-deploy-runs-in-a-job-of-its-own). The site artifact is kept for one day; to run `deploy` again after that, use **Re-run all jobs**, which builds and uploads the site again.
 
 `publish.yml` is split the same way, for the same reason:
 
@@ -64,7 +64,7 @@ The templates run in the full `quantecon` image. [Containers](containers.md) cov
 ## Setting up a new repository
 
 1. **Copy the templates.** Put `cache.yml`, `ci.yml` and `publish.yml` in `.github/workflows/`, and change `source-dir`, the environment inputs and the image where the repository differs from the defaults. In `ci.yml`, set the preview site's name in the `placeholder` job's `netlify-site-name`, the `<name>` in `<name>.netlify.app`.
-2. **Add the preview secrets** under **Settings**, **Secrets and variables**, **Actions**: `NETLIFY_AUTH_TOKEN` and `NETLIFY_SITE_ID`, or for Cloudflare `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. Publishing to GitHub Pages needs no secret.
+2. **Add the preview secrets** under **Settings**, **Secrets and variables**, **Actions**: `NETLIFY_AUTH_TOKEN` and `NETLIFY_SITE_ID`, or for a Cloudflare Worker `CLOUDFLARE_WORKERS_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. Publishing to GitHub Pages needs no secret.
 3. **Set the Pages source** under **Settings**, **Pages**, **Source**, to **GitHub Actions**.
 4. **Build the first cache.** Once `cache.yml` is on the default branch, run it from the **Actions** tab, with **Run workflow**. Until it has passed once, every pull request executes every notebook.
 5. **Open a pull request** to check the preview. Its comment links the preview, and the lectures the pull request changed.
@@ -97,9 +97,9 @@ Remove the `container:` block from each job that has one, and uncomment the stan
 
 Set it under **Settings**, **Pages**, **Custom domain**. The GitHub Actions deploy that `publish.yml` uses ignores a `CNAME` file. See [Custom domain](actions/publish-gh-pages.md#custom-domain).
 
-### Cloudflare Pages instead of Netlify
+### Cloudflare instead of Netlify
 
-In `ci.yml`, replace the Netlify step in both the `placeholder` and the `deploy` job with the Cloudflare Pages step in the comments below it, give both the same `project-name`, and add the Cloudflare secrets.
+In `ci.yml`, replace the Netlify step in both the `placeholder` and the `deploy` job with the Cloudflare Workers step in the comments below it, give both the same `worker-name` and `account-subdomain`, and add the Cloudflare secrets: see [Setting up a Cloudflare Worker](actions/preview-cloudflare.md#setting-up-a-cloudflare-worker). The Cloudflare Pages step after it, marked legacy, is for a repository that previews on Pages already.
 
 ## Migrating an existing repository
 
