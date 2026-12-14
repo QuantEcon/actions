@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-15
+
 ### Added
 - **`preview-cloudflare`**: Workers mode, which previews a pull request on an existing Cloudflare
   Worker as `preview-workers` does, and a `platform` input. The mode follows the names the call
