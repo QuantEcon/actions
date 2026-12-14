@@ -1,5 +1,6 @@
 name: 'Preview Workers'
 description: >-
+  Deprecated: `preview-cloudflare`'s Workers mode replaces it, with the same inputs and comment.
   Uploads a pull request's built site to an existing Cloudflare Worker as a preview, at a URL that
   stays the same for every push, without changing what the Worker serves in production, and
   comments on the pull request with it and with links to the lectures it changes.
@@ -156,6 +157,15 @@ outputs:
 runs:
   using: "composite"
   steps:
+    # #402: preview-cloudflare's Workers mode does what this action does,
+    # with the same inputs and the same comment, and this action is removed
+    # in a later release, once nothing calls it. Until then it runs as before.
+    - name: Warn that this action is deprecated
+      id: deprecated
+      shell: bash
+      run: |
+        echo "::warning::preview-workers is deprecated, and a later release removes it: preview-cloudflare's Workers mode replaces it. Change this step's uses: to quantecon/actions/preview-cloudflare@v0 and keep its inputs; its pull request comment stays the same."
+
     # One decision for the whole run (#227): every step below follows
     # `deploy`. The event allow-list, the Dependabot and fork checks and the
     # dispatch-alias rules are in the script, shared with the other two

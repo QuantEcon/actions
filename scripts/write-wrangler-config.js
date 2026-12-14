@@ -1,11 +1,17 @@
 // Writes the wrangler config that deploy-cloudflare deploys with, and that
-// preview-workers uploads each preview version with:
+// preview-cloudflare's Workers mode and preview-workers upload each preview
+// version with:
 //
-//   node write-wrangler-config.js <file> <worker-name> <assets-directory>
+//   node write-wrangler-config.js <file> <worker-name> <assets-directory> [--404-page]
 //
 // Generated per run rather than committed per repo, so consumers stay
 // config-free. Paths in a wrangler config resolve against the config file,
 // which lives in RUNNER_TEMP, so the assets directory must be absolute.
+//
+// --404-page, which only preview-cloudflare passes, makes the Worker answer a
+// path it has no file for with the site's nearest 404.html and a 404 status,
+// as a Pages preview of a site with a 404.html does. Without it, the
+// default, the config is the one deploy-cloudflare has always deployed with.
 //
 // The action harness runs this same file through each action's pinned
 // wrangler with --dry-run, so a wrangler bump that stops accepting this shape
@@ -13,25 +19,26 @@
 const fs = require("fs");
 const path = require("path");
 
-const [file, name, directory] = process.argv.slice(2);
-if (!file || !name || !directory || !path.isAbsolute(directory)) {
-  console.error("usage: node write-wrangler-config.js <file> <worker-name> <absolute-assets-directory>");
+const [file, name, directory, ...options] = process.argv.slice(2);
+const notFoundPage = options.length === 1 && options[0] === "--404-page";
+if (!file || !name || !directory || !path.isAbsolute(directory) || (options.length && !notFoundPage)) {
+  console.error("usage: node write-wrangler-config.js <file> <worker-name> <absolute-assets-directory> [--404-page]");
   process.exit(2);
 }
 
 const config = {
   name,
   compatibility_date: "2026-09-01",
-  assets: { directory },
+  assets: notFoundPage ? { directory, not_found_handling: "404-page" } : { directory },
   // The production URL deploy-cloudflare constructs and probes.
   workers_dev: true,
   // Needed for deploy-cloudflare's `alias`. Previews sit behind the same
   // Access application when it is set to All traffic, and the alias is
   // probed after upload.
   //
-  // Only `wrangler deploy` applies these two. preview-workers' `versions
-  // upload` leaves the Worker's settings as they are, so its Worker must
-  // have its preview URLs on already.
+  // Only `wrangler deploy` applies these two. A preview's `versions upload`
+  // leaves the Worker's settings as they are, so its Worker must have its
+  // preview URLs on already.
   preview_urls: true,
 };
 
