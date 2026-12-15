@@ -140,8 +140,9 @@ The gate does not reach:
   both its modes (Workers mode from a v0.25.0 candidate on) but never `preview-workers`; nor how
   a Workers preview answers a page it does not have, since the gate checks only that each
   preview serves the build. Stage them with a throwaway workflow on a canary branch, or for a
-  Workers preview, from either action, a canary PR as above, placeholder and deploy both, with a
-  page the site does not have answering the site's `404.html` and a 404;
+  Workers preview a canary PR as above, placeholder and deploy both: with `preview-cloudflare`'s
+  Workers mode, a page the site does not have answers with the site's `404.html` and a 404;
+  with `preview-workers`, which sets no `not_found_handling`, it answers a plain 404;
 - `build-lectures` with `engine: mystmd`. The gate, the canary's `ci.yml`, `cache.yml` and
   `publish.yml`, and the lecture matrix all build with `jb1`, and the canary's sources hold no
   `myst.yml`, so there is no canary build to stage it on. The action harness's
