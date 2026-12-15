@@ -39,6 +39,8 @@ ci.yml:
     why: The canary's Netlify site.
   - path: jobs.placeholder.steps[Post the preview comment (Cloudflare Pages)]
     why: Both previews, since the canary is the only real preview-cloudflare consumer.
+  - path: jobs.placeholder.steps[Post the preview comment (Cloudflare Workers)]
+    why: preview-cloudflare's Workers mode beside its Pages mode, until QuantEcon/lectures moves its previews to Workers (#402).
   - path: jobs.build.container.image
     value: ghcr.io/quantecon/quantecon-build:latest
     why: The lean image, as the release gate and lecture-dp use (the maintainer's ruling, "Keep lean").
@@ -55,6 +57,8 @@ ci.yml:
     why: Off a pull request, the Netlify preview deploys to dispatch-canary.
   - path: jobs.deploy.steps[Deploy PR preview (Cloudflare Pages)]
     why: Both previews, with the canary's project and secret names and its own id.
+  - path: jobs.deploy.steps[Deploy PR preview (Cloudflare Workers)]
+    why: preview-cloudflare's Workers mode beside its Pages mode, with the canary's Worker, secret names and its own id, until QuantEcon/lectures moves its previews to Workers (#402).
   - path: jobs.deploy.steps[Check both previews serve this build]
     why: Off a pull request, each preview must report deployed and serve the build's marker, by content.
   - path: jobs.deploy.steps[Check both previews serve this build].if
