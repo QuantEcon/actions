@@ -17,7 +17,8 @@
 //   - under the commands, the issue says where an error output shows (#247),
 //     and, only when the jupyter build failed with -W and --keep-going in
 //     extra-args, that its command exits 0 when the build fails on warnings
-//     and stops at the first one without --keep-going (#311). It reads the
+//     with sphinx-tojupyter 0.6.0 or earlier, and 1 from 0.7.0, and stops at
+//     the first one without --keep-going (#311, #397). It reads the
 //     two flags as build-lectures' check of a jupyter build's warnings does
 //     (#300), and each case runs that check's own loop on its extra-args
 //     as the build is given it;
@@ -78,7 +79,7 @@ const FAILED = {
 // for every failed build, the second for a jupyter build under -W and
 // --keep-going (#311).
 const ERROR_OUTPUT_NOTE = 'A build that failed only on error outputs passes `jb build`: its log names each notebook and cell whose traceback the page shows.';
-const JUPYTER_NOTE = 'The `jupyter` command also exits 0 when its build fails on warnings: with these flags, sphinx-tojupyter ends the build before Sphinx can fail it. `build-lectures` fails it instead, on the `WARNING:`, `ERROR:` and `CRITICAL:` lines it prints, and lists them in the run\'s log. Without `--keep-going`, the build stops at the first warning and exits 1.';
+const JUPYTER_NOTE = 'With sphinx-tojupyter 0.6.0 or earlier, the `jupyter` command also exits 0 when its build fails on warnings: with these flags, sphinx-tojupyter ends the build before Sphinx can fail it. `build-lectures` fails it instead, on the `WARNING:`, `ERROR:` and `CRITICAL:` lines it prints, and lists them in the run\'s log. From 0.7.0, which the `quantecon` and `quantecon-build` images carry, the command exits 1. Without `--keep-going`, the build stops at the first warning and exits 1.';
 
 // Each case sets the three builders' statuses, names the builders whose
 // commands the issue must give, in the order it gives them, and says whether

@@ -622,11 +622,13 @@ runs:
           };
           const failed = Object.keys(status).filter(k => status[k] === 'failure');
 
-          // Under -W and --keep-going, jb build exits 0 from a jupyter build
-          // whatever it warned about: sphinx-tojupyter's finish() calls exit()
-          // with 0 before Sphinx can fail the build, so build-lectures fails
-          // it on the warnings instead (#300). The jupyter command, run
-          // locally, exits 0 too, and the issue says so (#311). Both flags are
+          // Under -W and --keep-going, with sphinx-tojupyter 0.6.0 and
+          // earlier, jb build exits 0 from a jupyter build whatever it warned
+          // about: finish() calls exit() with 0 before Sphinx can fail the
+          // build, so build-lectures fails it on the warnings instead (#300).
+          // The jupyter command, run locally, exits 0 too, and the issue says
+          // so, and that 0.7.0 and later, which both images carry, exit 1
+          // (#311, #397). Both flags are
           // read from extra-args as build-lectures' check reads them, and
           // bjc-alert runs that check's own loop on each case to keep the two
           // in step. Without -W a warning fails nothing, and -W alone stops
@@ -641,7 +643,7 @@ runs:
             // An error-output failure (#247) passes jb build: say where to look.
             'A build that failed only on error outputs passes `jb build`: its log names each notebook and cell whose traceback the page shows.',
             ...(failed.includes('jupyter') && warningIsError && keepGoing
-              ? ['The `jupyter` command also exits 0 when its build fails on warnings: with these flags, sphinx-tojupyter ends the build before Sphinx can fail it. `build-lectures` fails it instead, on the `WARNING:`, `ERROR:` and `CRITICAL:` lines it prints, and lists them in the run\'s log. Without `--keep-going`, the build stops at the first warning and exits 1.']
+              ? ['With sphinx-tojupyter 0.6.0 or earlier, the `jupyter` command also exits 0 when its build fails on warnings: with these flags, sphinx-tojupyter ends the build before Sphinx can fail it. `build-lectures` fails it instead, on the `WARNING:`, `ERROR:` and `CRITICAL:` lines it prints, and lists them in the run\'s log. From 0.7.0, which the `quantecon` and `quantecon-build` images carry, the command exits 1. Without `--keep-going`, the build stops at the first warning and exits 1.']
               : []),
           ];
 

@@ -440,11 +440,13 @@ runs:
         set -e
 
         # #300. Under -W --keep-going, Sphinx only counts warnings, and fails
-        # the build at its very end. The jupyter builder never gets there:
-        # sphinx-tojupyter's finish() calls exit() with 0 first, so jb exits
-        # 0 whatever it warned about. (-W alone fails at the first warning,
-        # before finish().) So a jupyter build under both flags fails here on
-        # any warning in the copy of stderr, as Sphinx would have failed it.
+        # the build at its very end. With sphinx-tojupyter 0.6.0 and earlier
+        # the jupyter builder never gets there: its finish() calls exit() with
+        # 0 first, so jb exits 0 whatever it warned about. (-W alone fails at
+        # the first warning, before finish().) So a jupyter build under both
+        # flags fails here on any warning in the copy of stderr, as Sphinx
+        # would have failed it. From 0.7.0, which both images carry, jb exits
+        # 1 itself, and this check does not run.
         if [ "$BUILDER" = jupyter ] && [ "$BUILD_EXIT_CODE" -eq 0 ]; then
           warning_is_error=false keep_going=false
           for arg in $EXTRA_ARGS; do
