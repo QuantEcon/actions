@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Container images**: both images now pin `sphinx-tojupyter==1.0.1`, which brings them level
+  again after #385. `quantecon` moved from 0.6.0 to 1.0.1 through Dependabot's bump, and no longer
+  installs the nine packages that 0.6.0 required, `nbdime`, `lark` and `colorama` among them
+  (#409). `quantecon-build`, whose `>=1.0.1` already resolved to 1.0.1, now pins it exactly, so a
+  rebuild cannot move it (#397). In both images a `jupyter` build under `-W --keep-going` now exits
+  1 when it logs a warning, as sphinx-tojupyter has since 0.7.0, so `build-lectures`' own check for
+  0.6.0's exit status 0 (#300) does not run there. Its callers see the same result, with the error
+  from `jb` itself. `:latest` moved for #409 on 2026-12-16, before this release.
+- **`build-lectures`, `build-jupyter-cache`**: the notes that say a `jupyter` build exits 0 on
+  warnings now say that sphinx-tojupyter 0.6.0 and earlier do, and that 0.7.0 and later, which
+  both images carry, exit 1. `build-jupyter-cache`'s failure issue says so too, when the `jupyter`
+  build failed under `-W` and `--keep-going`. (#397)
+
 ## [0.25.0] - 2026-12-15
 
 ### Added
