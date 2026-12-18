@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# A stand-in for curl, for the read-backs' scripts run on their own in the
+# harness: publish-gh-pages' in publish-readback, and deploy-release's verify
+# in deploy-release-steps (#393). It answers a try for n.txt, the URL's last
+# part, with the n-th word of $CURL_ANSWERS:
+#
+#   a status, as 404     writes a body to the -o file, prints the status and
+#                        the URL, as the scripts' -w asks, and exits 0
+#   a status,URL         the same, with URL as where a redirect ended
+#   down                 prints curl's error for a refused connection, and 000
+#                        and the URL, and exits 7, as curl does
+#
+# It reads -o and the URL alone; every other option is taken and ignored.
+set -euo pipefail
+
+out='' url=''
+while [ "$#" -gt 0 ]; do
+  case $1 in
+    -o) out=$2; shift ;;
+    -w | --max-time | --connect-timeout) shift ;;
+    -*) ;;
+    *) url=$1 ;;
+  esac
+  shift
+done
+
+n=${url##*/}
+n=${n%.txt}
+read -r -a answers <<< "${CURL_ANSWERS:?the harness sets CURL_ANSWERS}"
+answer=${answers[n - 1]:-}
+case $answer in
+  down)
+    echo "curl: (7) Failed to connect to 127.0.0.1 port 80 after 0 ms: Could not connect to server" >&2
+    printf '000 %s' "$url"
+    exit 7
+    ;;
+  [0-9][0-9][0-9] | [0-9][0-9][0-9],*)
+    echo "the stand-in's answer, $answer" > "$out"
+    ended=$url
+    [ "${answer#*,}" = "$answer" ] || ended=${answer#*,}
+    printf '%s %s' "${answer%%,*}" "$ended"
+    ;;
+  *)
+    echo "curl stand-in: CURL_ANSWERS has no answer for try [$n]" >&2
+    exit 2
+    ;;
+esac
