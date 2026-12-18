@@ -86,6 +86,11 @@ WORKFLOW_ORDER = [
     "deploy-release",
 ]
 INTERNAL_WORKFLOWS = [
+    "test-actions-build",
+    "test-actions-deploy-cloudflare",
+    "test-actions-latex",
+    "test-actions-preview",
+    "test-actions-publish",
     "test-container",
     "validate-containers",
 ]
