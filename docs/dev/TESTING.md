@@ -4,7 +4,7 @@ How a change to this repository is tested: the action harness on every pull requ
 
 | Where | What it tests | When it runs |
 |---|---|---|
-| [`test-actions.yml`](../../.github/workflows/test-actions.yml), the action harness | Each action at the pull request's commit, the templates' hand-offs between jobs, and the user manual | Every pull request, every push to `main`, and by hand |
+| [`test-actions.yml`](../../.github/workflows/test-actions.yml), the action harness, and the five `test-actions-*.yml` it calls | Each action at the pull request's commit, the templates' hand-offs between jobs, and the user manual | Every pull request, every push to `main`, and by hand |
 | [`validate-containers.yml`](../../.github/workflows/validate-containers.yml), called by the harness | Each image a pull request changes, built as a `pr-<N>` candidate and smoke-tested | Within the harness, on a pull request that changes an image |
 | [`test-container.yml`](../../.github/workflows/test-container.yml) | The smoke test and size report, on an image's candidates before they can reach `:latest` | Called by `validate-containers.yml` on a pull request's candidates and by `build-containers.yml` on main's, before it promotes them; and by hand for any tag |
 | [`test-containers-lectures.yml`](../../.github/workflows/test-containers-lectures.yml) | Four lecture repositories built in both images | After each promotion to `:latest`, weekly on Monday at 02:00 UTC, and by hand, as at a release candidate that changes what a build reports |
@@ -14,19 +14,31 @@ How a change to this repository is tested: the action harness on every pull requ
 
 ## The action harness
 
-`test-actions.yml` calls each action as `uses: ./<action>`, so it tests the code on the pull request, not a released tag. Its required check is `Action harness: all checks`.
+The harness calls each action as `uses: ./<action>`, so it tests the code on the pull request, not a released tag. It is one run of `test-actions.yml`, with one required check, `Action harness: all checks`, but its jobs are in six files by area, since GitHub starts no run from a workflow file over 500 KB (#415):
+
+| File | Jobs |
+|---|---|
+| [`test-actions.yml`](../../.github/workflows/test-actions.yml) | `gate`, `workflow-command-helper`, `inputs-line-break`, `container-images`, `canary-watch` and `harness-summary`, and a job that calls each file below: `build`, `latex`, `publish`, `preview` and `deploy-cloudflare` |
+| [`test-actions-build.yml`](../../.github/workflows/test-actions-build.yml) | `unit-*`, `env-*` apart from `env-latex-*`, `build-*` and `bjc-*` |
+| [`test-actions-latex.yml`](../../.github/workflows/test-actions-latex.yml) | `latex-*`, `env-latex-*` and `pdf-check-*` |
+| [`test-actions-publish.yml`](../../.github/workflows/test-actions-publish.yml) | `publish-*`, `restore-*` and `deploy-release-steps` |
+| [`test-actions-preview.yml`](../../.github/workflows/test-actions-preview.yml) | `preview-*` |
+| [`test-actions-deploy-cloudflare.yml`](../../.github/workflows/test-actions-deploy-cloudflare.yml) | `dc-*` |
+
+Each caller needs the gate and carries its `if:`, so a file's jobs run only when the gate finds the change relevant, and each job's check is named `<caller name> / <job name>`, such as `Publish / publish-gh-pages: …`. A called workflow gets none of its caller's workflow-level `env:`, so the files whose jobs use `SALT` or `PDF_CHECK` set it again; its `github` context is the caller's, so `SALT` has the same value in every file. And a called job gets no more permissions than its caller grants: GitHub fails the whole run at startup, with no job run, when one asks for more (#366), so each caller grants exactly what its file's jobs ask for.
 
 ### The gate
 
 The workflow has no `paths:` filter: a filtered-out workflow publishes no check run, and a required check would then wait forever. Instead its first job, `gate`, decides whether the change can affect the actions:
 
 - **`IGNORED`** is a list of paths that cannot, such as the root docs, `docs/`, `tests/` and `templates/`. It is an ignore list, not a cover list, so a path it does not recognise runs the whole harness: forgetting to extend it costs CI minutes, never a green check earned by running nothing.
-- **A self-test** fails the gate if `IGNORED` would match any file the harness must run for: each action's `action.yml`, which it reads from the workflow's own `uses: ./<action>` lines, the shared scripts and lockfiles, and the container files. It also checks that `IGNORED` still matches the paths it is meant to.
+- **A self-test** fails the gate if `IGNORED` would match any file the harness must run for: the harness's own files, `test-actions.yml` and each workflow it calls; each action's `action.yml`, which it reads from the `uses: ./<action>` lines in all of them, since an action can be invoked from one area's file alone, as `preview-workers` is from `preview-wiring`; the shared scripts and lockfiles; and the container files. A `test-actions-*.yml` that `test-actions.yml` does not call fails it too, since none of its jobs would run. It also checks that `IGNORED` still matches the paths it is meant to.
+- **A size guard** fails the gate when any file in `.github/workflows/` is over 460,000 bytes. GitHub starts no run from a workflow file over 500 KB: a push gets a run with no jobs, and the required check is never reported. `test-actions.yml` reached that at 509,650 bytes, which is why it is split. The guard trips while the file still runs, about four pull requests' growth short of the limit. Split the file then: move a group of jobs, each as a block, into a new file that the old one calls, as the harness's areas are, and see [Adding a job](#adding-a-job) for a new area.
 - **The checks a docs-only change still needs** run in the gate itself, because such a change skips every other job: the templates pin the same third-party actions as `.github/workflows/`, each template job that calls one of this repository's reusable workflows grants every permission that workflow's jobs ask for (#366), and `scripts/generate-docs.py --check --check-examples --actionlint` finds the manual's generated tables current, a chapter for every action and for every reusable workflow a lecture repository calls (`on.workflow_call`), and every example valid. [CHAPTER-TEMPLATE.md](CHAPTER-TEMPLATE.md) lists those checks.
 - **actionlint over `.github/workflows/`** runs in the gate too, on every event, so a problem in any workflow fails the required check. actionlint lints each `run:` script with shellcheck, and silently skips them when it finds none, so the gate fails when the runner image has no shellcheck, and logs both tools' versions. An ignore goes in `.github/actionlint.yaml`, which actionlint reads by default, limited to one file and saying why.
 - **shellcheck over the actions' `run:` scripts and `scripts/*.sh`** runs in the gate as well, through [`scripts/lint-shell.py`](../../scripts/lint-shell.py), because actionlint never reads an `action.yml`. It fails on any `${{ }}` in a `run:` script, an action's or a workflow's, since a value belongs in the step's `env:`, and on any shellcheck finding of warning severity or above, reported at its line in `action.yml`. The container scripts under `containers/` are left out, since a change there rebuilds both images.
 
-`harness-summary`, the job behind `Action harness: all checks`, passes only if the gate succeeded and either every job succeeded, when the gate found the change relevant, or every job was skipped, when it did not. Any other mix fails it.
+`harness-summary`, the job behind `Action harness: all checks`, passes only if the gate succeeded and either every job succeeded, when the gate found the change relevant, or every job was skipped, when it did not. Any other mix fails it. It needs the jobs in `test-actions.yml` and each area's caller. A caller reports success even when jobs in the file it calls were skipped, so each area's file ends with a `certify` job, run `if: always()`, which needs every other job in the file and fails unless each succeeded, and so fails its caller. A job that must be skipped, as `pdf-check-switch-off-job` is, stays out of both.
 
 ### Fixtures
 
@@ -64,7 +76,9 @@ The templates have jobs of their own: `pdf-check-*` runs `ci.yml`'s PDF check ha
 
 ### Adding a job
 
-- Put it beside the related jobs, and add it to `harness-summary`'s `needs:`. A job that must be skipped stays out of `needs:`, since the summary fails a skipped job; check its skip from another job, as the `pdf-check-switch-*` jobs do.
+- Put it in its area's file, beside the related jobs, and add it to that file's `certify` job's `needs:`; a job in `test-actions.yml` goes in `harness-summary`'s. A job that must be skipped stays out of `needs:`, since both fail a skipped job; check its skip from another job, as the `pdf-check-switch-*` jobs do.
+- If it asks for a permission that no other job in its file does, grant that in the file's caller in `test-actions.yml` as well: a caller that grants less fails the whole run at startup.
+- A new area's file has `on: workflow_call`, `permissions: contents: read`, any workflow-level `env:` its jobs use, no `concurrency:`, and a `certify` job. Its caller in `test-actions.yml` needs the gate, carries its `if:`, grants what the file's jobs ask for, and is in `harness-summary`'s `needs:`. The file goes in `INTERNAL_WORKFLOWS` in `scripts/generate-docs.py`.
 - Show that it can fail: run it once against the bug it guards, or with the assertion inverted, and say so in the pull request.
 - If the job needs a file the gate would ignore, check the gate's self-test still passes.
 
