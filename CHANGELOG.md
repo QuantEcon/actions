@@ -22,6 +22,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   both images carry, exit 1. `build-jupyter-cache`'s failure issue says so too, when the `jupyter`
   build failed under `-W` and `--keep-going`. (#397)
 
+### Fixed
+- **`deploy-release`**: `verify` now reads the deploy back as `publish-gh-pages`' read-back does.
+  The `upload` job writes a directory of marker files, `deploy-release-<run>-<attempt>/` holding
+  `1.txt` to `12.txt`, in place of one file, and try *n* fetches `n.txt`: it fetched one path
+  twelve times, and the Pages CDN caches a 404, so a try made before the deploy was served could
+  answer every later one and turn a deploy that landed late red. `curl` no longer runs with `-f`
+  and its errors discarded, so a 404 to the last try, a deploy that changed nothing or was
+  replaced, is now told apart from a site that could not be read, which has an error of its own
+  giving the last status or `curl`'s error and the URL it ended at, never the body. Both errors
+  count every try's answer. A deploy that lands still passes on the try that finds it. (#393)
+- **`publish-gh-pages`**: `mode: all`'s read-back errors now count every try's answer, as in
+  `Answers over all tries: 404 (11), no answer (1).`, since the last answer alone decides which
+  error is given: eleven 404s and then a timeout read as a site that could not be read, with
+  only the timeout named. On a tag ref, the drop's error now also says that another deploy may
+  have replaced this one, and to check what the site serves first, as it says on other refs, and
+  its advice comes before the sentence about release assets rather than split by it. "A run a
+  tag started" now reads "a tag ref", which a dispatch or a `release` event on a tag has too. A
+  `build-dir` the job's user cannot write to now fails the marker step with an error of the
+  action's own, naming `build-dir` and `verify-deploy: 'false'`, where it ended with `mkdir`'s
+  message alone. The harness runs the read-back's script on its own with the flags GitHub gives
+  `shell: bash`, reaches the check that ends the tries at the deadline with a `sleep` that
+  overruns, and checks that `mode: upload` leaves no marker in its artifact or in `build-dir`.
+  (#393)
+
 ## [0.25.0] - 2026-12-15
 
 ### Added

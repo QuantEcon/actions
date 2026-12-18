@@ -284,7 +284,9 @@ runs:
     # the attempt before it, and not starting with a dot, which the upload
     # leaves out. After "Prepare build directory", so the manifest counts the
     # site alone. The outputs are written before the files, so that the next
-    # step but one takes out what a failure part-way here left.
+    # step but one takes out what a failure part-way here left. A build-dir
+    # the job's user cannot write to fails here, with an error of the
+    # action's own after mkdir's or the shell's message.
     - name: Mark this deploy
       id: marker
       if: inputs.mode == 'all' && inputs.verify-deploy == 'true'
@@ -304,10 +306,16 @@ runs:
         fi
         body="$GITHUB_SHA $GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
         { echo "dir=$dir"; echo "name=$name"; echo "tries=$tries"; echo "body=$body"; } >> "$GITHUB_OUTPUT"
-        mkdir "$dir"
-        for ((n = 1; n <= tries; n++)); do
-          echo "$body" > "$dir/$n.txt"
-        done
+        write_marker() {
+          mkdir "$dir" || return 1
+          for ((n = 1; n <= tries; n++)); do
+            echo "$body" > "$dir/$n.txt" || return 1
+          done
+        }
+        if ! write_marker; then
+          annotate error "could not write the read-back's marker, $name/, into build-dir [$BUILD_DIR] (the error above says why), so nothing was uploaded: the job's user must be able to write to build-dir. Make build-dir writable, pass a writable copy of the site, or set verify-deploy: 'false', with which the action writes no marker"
+          exit 1
+        fi
         echo "The deployed site must serve $name/1.txt to $name/$tries.txt, one for each try, each holding [$body]"
 
     - name: Upload Pages artifact
@@ -556,7 +564,9 @@ runs:
     # cannot answer it. Only a 404 says the deploy was dropped; any other
     # last answer, a sign-in page at the end of a redirect included, says the
     # site could not be read. Each try starts with no answer, so the last
-    # try's is never an earlier one's. The body is compared, never printed.
+    # try's is never an earlier one's, and each try's answer is counted, so
+    # both errors give every answer, not the last alone: eleven 404s and then
+    # a timeout, say. The body is compared, never printed.
     # Each try's time limit is cut to what is left of the deadline, so the
     # step ends in about two minutes however the network behaves. The
     # harness shortens wait and deadline, and the marker step's tries, in
@@ -586,7 +596,7 @@ runs:
         fi
         got="$RUNNER_TEMP/$MARKER.got" err="$RUNNER_TEMP/$MARKER.err"
         base="${PAGE_URL%/}/$MARKER"
-        n=0 url='' status='' ended='' failed=''
+        n=0 url='' status='' ended='' failed='' answers=''
         SECONDS=0
         while [ "$n" -lt "$TRIES" ]; do
           # Read once, before the try: a --max-time of 0 is no limit.
@@ -605,9 +615,15 @@ runs:
               echo "The site serves this deploy: $url, on try $n, after $SECONDS s"
               exit 0
             fi
+            if [ "$status" = 200 ]; then
+              answers+=$'200 with other content\n'
+            else
+              answers+="$status"$'\n'
+            fi
           else
             failed=$(head -n 1 "$err")
             ended=${out#* }
+            answers+=$'no answer\n'
           fi
           if [ "$n" -ge "$TRIES" ] || [ $((SECONDS + wait)) -ge "$deadline" ]; then
             break
@@ -615,18 +631,23 @@ runs:
           sleep "$wait"
         done
         tried="the last of $n tries, $url,"
+        # Each answer and how many tries got it, in the order first seen.
+        counts=$(printf '%s' "$answers" | awk 'NF { if (!($0 in c)) o[++k] = $0; c[$0]++ }
+          END { for (i = 1; i <= k; i++) printf "%s%s (%d)", (i > 1 ? ", " : ""), o[i], c[o[i]] }')
+        counts="Answers over all tries: $counts."
         if [ "$status" = 404 ]; then
           # A redirect elsewhere, from a custom domain that points at another
           # host say, can end in a 404 too: say where curl ended.
           if [ -n "$ended" ] && [ "$ended" != "$url" ]; then
             tried="$tried redirected to [$ended],"
           fi
-          # Drops have been seen only on runs a tag started (#379's table).
+          # Drops have been seen only on a tag ref (#379's table), which a
+          # tag's push, and a dispatch or a release event on a tag, all have.
           if [ "$GITHUB_REF_TYPE" = tag ]; then
-            why=", so the site most likely still serves an earlier deploy. GitHub Pages can drop a deploy from a tag at a commit it already serves (QuantEcon/actions#379)."
-            fix="To publish the site, push a new commit to the default branch (git commit --allow-empty makes one) and tag that, or, where this workflow also runs on workflow_dispatch, dispatch it on the default branch. Re-running this run deploys the same tag at the same commit again, which Pages can drop the same way."
+            why=", so the site most likely still serves an earlier deploy. GitHub Pages can drop a deploy from a tag at a commit it already serves (QuantEcon/actions#379). Another deploy may also have replaced this one since: check what the site serves."
+            fix="If the site still serves an earlier build, push a new commit to the default branch (git commit --allow-empty makes one) and tag that, or, where this workflow also runs on workflow_dispatch, dispatch it on the default branch. Re-running this run deploys the same tag at the same commit again, which Pages can drop the same way."
           else
-            why=". So far, GitHub Pages has been seen to drop a deploy only on a run a tag started (QuantEcon/actions#379), and a tag did not start this one: check what the site serves, since another deploy may have replaced this one."
+            why=". So far, GitHub Pages has been seen to drop a deploy only on a tag ref (QuantEcon/actions#379), and this run's ref is not a tag: check what the site serves, since another deploy may have replaced this one."
             fix="If the site still serves an earlier build, push a new commit to the default branch (git commit --allow-empty makes one) and publish from that."
           fi
           if [ "$ASSETS_CREATED" = true ]; then
@@ -634,7 +655,7 @@ runs:
           else
             assets="This run attached no release assets."
           fi
-          annotate error "the deploy reported success, but the site does not serve this run's marker: $tried answered 404$why $assets $fix verify-deploy: 'false' turns this check off"
+          annotate error "the deploy reported success, but the site does not serve this run's marker: $tried answered 404$why $fix $assets $counts verify-deploy: 'false' turns this check off"
         else
           if [ -n "$failed" ]; then
             answer="no answer ($failed)"
@@ -643,7 +664,7 @@ runs:
           else
             answer="HTTP status [$status]"
           fi
-          annotate error "the deploy reported success, but the site could not be read back, so this deploy cannot be confirmed: $tried ended at [${ended:-no URL}] with $answer. A site that needs a sign-in, a runner that cannot reach the site, or a GitHub Pages outage gives this. Check the site by hand, or set verify-deploy: 'false' where the runner cannot read it"
+          annotate error "the deploy reported success, but the site could not be read back, so this deploy cannot be confirmed: $tried ended at [${ended:-no URL}] with $answer. $counts A site that needs a sign-in, a runner that cannot reach the site, or a GitHub Pages outage gives this. Check the site by hand, or set verify-deploy: 'false' where the runner cannot read it"
         fi
         exit 1
 
