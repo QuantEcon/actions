@@ -1,0 +1,2938 @@
+# The action harness's jobs for setup-environment, build-lectures,
+# build-jupyter-cache and restore-jupyter-cache: the unit-*, env-* (apart from
+# env-latex-*), build-* and bjc-* jobs.
+#
+# test-actions.yml calls this file from its `build` job, which needs the gate
+# and carries its if:, so these jobs run only when the gate finds the change
+# relevant, and a job that needs nothing else here starts as soon as the gate
+# has decided. A job's check is named `Build / <job name>`. The jobs were
+# split out of test-actions.yml by area (#415), since GitHub starts no run
+# from a workflow file over 500 KB. Its header covers what holds for the whole
+# harness, such as how each run is salted and why only "Re-run all jobs" can
+# go green; the bjc-* jobs' "see header" means it. docs/dev/TESTING.md says
+# what each job covers.
+#
+# The certify job at the end fails unless every other job here succeeded, and
+# so fails its caller.
+#
+# No `paths:` filter, as for test-actions.yml (see CONTRIBUTING), and no
+# concurrency: the caller's group covers the run. A job here gets no more
+# permissions than its caller grants, and GitHub fails the whole run at
+# startup, with no job run, when a job asks for more (#366): one that asks for
+# a new scope needs its caller in test-actions.yml to grant it.
+
+name: 'Action harness: build'
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  # As test-actions.yml sets it. Workflow-level env: does not reach a called
+  # workflow, and a called workflow's github context is its caller's, so this
+  # is the same value as there.
+  SALT: ${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+
+  # ==========================================================================
+  # restore-jupyter-cache — unit jobs (synthetic fixtures, no conda, seconds)
+  # ==========================================================================
+
+  unit-build-seed:
+    name: 'restore-jupyter-cache: seed build cache (save mode, genuine miss)'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Create salted fixture
+        run: |
+          mkdir -p harness
+          printf 'harness-env-salt: %s-unit-build\n' "$SALT" > harness/environment.yml
+
+      - name: Restore (save mode, expecting a miss)
+        id: restore
+        uses: ./restore-jupyter-cache
+        with:
+          cache-type: 'build'
+          environment: 'harness/environment.yml'
+          save-cache: 'true'
+
+      - name: Assert outputs report a miss
+        env:
+          CACHE_HIT: ${{ steps.restore.outputs.cache-hit }}
+          CACHE_KEY: ${{ steps.restore.outputs.cache-key }}
+        run: |
+          [ "$CACHE_HIT" = "false" ] || { echo "::error::cache-hit: expected [false], got [$CACHE_HIT]"; exit 1; }
+          [ -z "$CACHE_KEY" ] || { echo "::error::cache-key: expected empty, got [$CACHE_KEY]"; exit 1; }
+          echo "✅ miss reported correctly (cache-hit=false, cache-key empty)"
+
+      # Written after the action ran: the save happens in a post: hook at job
+      # end, so this payload is what gets cached under build-{hash}--{run_id}.
+      # html/stale.txt stands for a page or file since deleted from the
+      # source, which a build restore must remove (#160); the rest must
+      # come back.
+      - name: Write payload for downstream restore jobs
+        run: |
+          mkdir -p _build/html _build/.jupyter_cache _build/jupyter _build/latex
+          echo "harness: deleted from the source since the cache build" > _build/html/stale.txt
+          for f in _build/STAMP _build/.jupyter_cache/STAMP _build/jupyter/STAMP _build/latex/STAMP; do
+            printf '%s-unit-build\n' "$SALT" > "$f"
+          done
+
+  unit-build-restore:
+    name: 'restore-jupyter-cache: build cache read-only restore + quiet guard'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: unit-build-seed
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Recreate salted fixture
+        run: |
+          mkdir -p harness
+          printf 'harness-env-salt: %s-unit-build\n' "$SALT" > harness/environment.yml
+
+      # fail-on-miss on a hit doubles as the "guard stays quiet" scenario.
+      - name: Restore (read-only)
+        id: restore
+        uses: ./restore-jupyter-cache
+        with:
+          cache-type: 'build'
+          environment: 'harness/environment.yml'
+          fail-on-miss: 'true'
+
+      - name: Assert hit, matched key, and payload
+        env:
+          CACHE_HIT: ${{ steps.restore.outputs.cache-hit }}
+          CACHE_KEY: ${{ steps.restore.outputs.cache-key }}
+          EXPECTED_KEY: build-${{ hashFiles('harness/environment.yml') }}--${{ github.run_id }}
+        run: |
+          [ "$CACHE_HIT" = "true" ] || { echo "::error::cache-hit: expected [true], got [$CACHE_HIT]"; exit 1; }
+          [ "$CACHE_KEY" = "$EXPECTED_KEY" ] || { echo "::error::cache-key: expected [$EXPECTED_KEY], got [$CACHE_KEY]"; exit 1; }
+          [ "$(cat _build/STAMP)" = "$SALT-unit-build" ] || { echo "::error::payload STAMP mismatch: got [$(cat _build/STAMP)]"; exit 1; }
+          # #160: the restored html is removed, and nothing else is.
+          [ ! -e _build/html ] || { echo "::error::_build/html survived a build restore, so a site built over it would publish again what the source has deleted (#160)"; find _build/html; exit 1; }
+          for d in .jupyter_cache jupyter latex; do
+            [ "$(cat "_build/$d/STAMP")" = "$SALT-unit-build" ] || { echo "::error::_build/$d did not come back from the build cache: only html is to be removed (#160)"; exit 1; }
+          done
+          echo "✅ read-only restore reported the hit, delivered the payload, and removed the restored html"
+
+  unit-build-restore-save:
+    # The #104 regression scenario: save mode must still report the hit.
+    name: 'restore-jupyter-cache: build cache restore in save mode (#104)'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: unit-build-seed
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Recreate salted fixture
+        run: |
+          mkdir -p harness
+          printf 'harness-env-salt: %s-unit-build\n' "$SALT" > harness/environment.yml
+
+      - name: Restore (save mode)
+        id: restore
+        uses: ./restore-jupyter-cache
+        with:
+          cache-type: 'build'
+          environment: 'harness/environment.yml'
+          save-cache: 'true'
+
+      - name: Assert hit, matched key, and payload
+        env:
+          CACHE_HIT: ${{ steps.restore.outputs.cache-hit }}
+          CACHE_KEY: ${{ steps.restore.outputs.cache-key }}
+          EXPECTED_KEY: build-${{ hashFiles('harness/environment.yml') }}--${{ github.run_id }}
+        run: |
+          [ "$CACHE_HIT" = "true" ] || { echo "::error::cache-hit: expected [true], got [$CACHE_HIT] — this is the exact #104 failure mode"; exit 1; }
+          [ "$CACHE_KEY" = "$EXPECTED_KEY" ] || { echo "::error::cache-key: expected [$EXPECTED_KEY], got [$CACHE_KEY]"; exit 1; }
+          [ "$(cat _build/STAMP)" = "$SALT-unit-build" ] || { echo "::error::payload STAMP mismatch: got [$(cat _build/STAMP)]"; exit 1; }
+          [ ! -e _build/html ] || { echo "::error::_build/html survived a build restore in save mode (#160)"; exit 1; }
+          echo "✅ save-mode restore reported the hit (outputs alive, #104 stays fixed), and removed the restored html"
+
+  unit-build-miss-guard:
+    name: 'restore-jupyter-cache: fail-on-miss fires on a genuine miss'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Create salted fixture (distinct salt — nothing ever saved for it)
+        run: |
+          mkdir -p harness
+          printf 'harness-env-salt: %s-unit-miss\n' "$SALT" > harness/environment.yml
+
+      - name: Restore with fail-on-miss (expected to fail)
+        id: restore
+        continue-on-error: true
+        uses: ./restore-jupyter-cache
+        with:
+          cache-type: 'build'
+          environment: 'harness/environment.yml'
+          fail-on-miss: 'true'
+
+      - name: Assert the guard fired
+        env:
+          OUTCOME: ${{ steps.restore.outcome }}
+        run: |
+          [ "$OUTCOME" = "failure" ] || { echo "::error::fail-on-miss did not fail the action on a genuine miss (outcome=[$OUTCOME])"; exit 1; }
+          [ ! -d _build ] || { echo "::error::_build exists after a supposed miss — something was restored"; exit 1; }
+          echo "✅ fail-on-miss guard fired on a genuine miss"
+
+  unit-exec-seed:
+    name: 'restore-jupyter-cache: seed execution cache (save mode, genuine miss)'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Create salted fixture
+        run: |
+          mkdir -p harness/lectures
+          printf 'harness-env-salt: %s-unit-exec\n' "$SALT" > harness/environment.yml
+          printf '%% harness salt: %s-unit-exec\n' "$SALT" > harness/lectures/note.md
+
+      # Every fallback includes the salted environment's hash (see header), so
+      # nothing saved before this run can match.
+      - name: Restore (save mode, expecting a miss)
+        id: restore
+        uses: ./restore-jupyter-cache
+        with:
+          cache-type: 'execution'
+          environment: 'harness/environment.yml'
+          source-dir: 'harness/lectures'
+          save-cache: 'true'
+
+      - name: Assert outputs report a miss
+        env:
+          CACHE_HIT: ${{ steps.restore.outputs.cache-hit }}
+          CACHE_KEY: ${{ steps.restore.outputs.cache-key }}
+        run: |
+          [ "$CACHE_HIT" = "false" ] || { echo "::error::cache-hit: expected [false], got [$CACHE_HIT] with key [$CACHE_KEY]: an execution cache from another environment was restored (#270)"; exit 1; }
+          [ -z "$CACHE_KEY" ] || { echo "::error::cache-key: expected empty, got [$CACHE_KEY]"; exit 1; }
+          echo "✅ miss reported correctly (cache-hit=false, cache-key empty)"
+
+      # Written after the action ran: the save happens in a post: hook at job
+      # end, so this payload is what gets cached under
+      # jupyter-cache-{env hash}--{md hash}-{run_id}.
+      - name: Write payload for downstream restore jobs
+        run: |
+          mkdir -p _build/.jupyter_cache
+          printf '%s-unit-exec\n' "$SALT" > _build/.jupyter_cache/STAMP
+
+  unit-exec-restore:
+    name: 'restore-jupyter-cache: execution cache read-only restore + quiet guard'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: unit-exec-seed
+    steps:
+      - uses: actions/checkout@v7
+
+      # The control for #160's prune: an html already in place must survive an
+      # execution restore, which removes nothing.
+      - name: Recreate salted fixture, with an html already in place
+        run: |
+          mkdir -p harness/lectures _build/html
+          printf 'harness-env-salt: %s-unit-exec\n' "$SALT" > harness/environment.yml
+          printf '%% harness salt: %s-unit-exec\n' "$SALT" > harness/lectures/note.md
+          echo "harness: not the execution cache's to remove" > _build/html/keep.txt
+
+      - name: Restore (read-only)
+        id: restore
+        uses: ./restore-jupyter-cache
+        with:
+          cache-type: 'execution'
+          environment: 'harness/environment.yml'
+          source-dir: 'harness/lectures'
+          fail-on-miss: 'true'
+
+      - name: Assert hit, matched key, and payload
+        env:
+          CACHE_HIT: ${{ steps.restore.outputs.cache-hit }}
+          CACHE_KEY: ${{ steps.restore.outputs.cache-key }}
+          EXPECTED_KEY: jupyter-cache-${{ hashFiles('harness/environment.yml') }}--${{ hashFiles('harness/lectures/**/*.md') }}-${{ github.run_id }}
+        run: |
+          [ "$CACHE_HIT" = "true" ] || { echo "::error::cache-hit: expected [true], got [$CACHE_HIT]"; exit 1; }
+          [ "$CACHE_KEY" = "$EXPECTED_KEY" ] || { echo "::error::cache-key: expected [$EXPECTED_KEY], got [$CACHE_KEY]"; exit 1; }
+          [ "$(cat _build/.jupyter_cache/STAMP)" = "$SALT-unit-exec" ] || { echo "::error::payload STAMP mismatch: got [$(cat _build/.jupyter_cache/STAMP)]"; exit 1; }
+          [ -f _build/html/keep.txt ] || { echo "::error::an execution restore removed _build/html: only a build restore may (#160)"; exit 1; }
+          echo "✅ execution cache read-only restore verified, with _build/html left alone"
+
+  unit-exec-restore-save:
+    name: 'restore-jupyter-cache: execution cache restore in save mode'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: unit-exec-seed
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Recreate salted fixture
+        run: |
+          mkdir -p harness/lectures
+          printf 'harness-env-salt: %s-unit-exec\n' "$SALT" > harness/environment.yml
+          printf '%% harness salt: %s-unit-exec\n' "$SALT" > harness/lectures/note.md
+
+      - name: Restore (save mode)
+        id: restore
+        uses: ./restore-jupyter-cache
+        with:
+          cache-type: 'execution'
+          environment: 'harness/environment.yml'
+          source-dir: 'harness/lectures'
+          save-cache: 'true'
+
+      - name: Assert hit, matched key, and payload
+        env:
+          CACHE_HIT: ${{ steps.restore.outputs.cache-hit }}
+          CACHE_KEY: ${{ steps.restore.outputs.cache-key }}
+          EXPECTED_KEY: jupyter-cache-${{ hashFiles('harness/environment.yml') }}--${{ hashFiles('harness/lectures/**/*.md') }}-${{ github.run_id }}
+        run: |
+          [ "$CACHE_HIT" = "true" ] || { echo "::error::cache-hit: expected [true], got [$CACHE_HIT]"; exit 1; }
+          [ "$CACHE_KEY" = "$EXPECTED_KEY" ] || { echo "::error::cache-key: expected [$EXPECTED_KEY], got [$CACHE_KEY]"; exit 1; }
+          [ "$(cat _build/.jupyter_cache/STAMP)" = "$SALT-unit-exec" ] || { echo "::error::payload STAMP mismatch: got [$(cat _build/.jupyter_cache/STAMP)]"; exit 1; }
+          echo "✅ execution cache save-mode restore verified"
+
+  # #270: the execution cache's key hashes the environment, and never falls
+  # back across a change to it, so a pull request that changes the
+  # environment executes every lecture with the new packages. The lectures
+  # here are the seed's byte for byte, and only the environment differs: the
+  # key used to hash the lectures alone, and restored the seed's own cache.
+  # The second restore is the control, and what nearly every pull request
+  # does: it edits a lecture and leaves the environment alone, and must still
+  # fall back to the cache build's outputs.
+  unit-exec-env-miss:
+    name: 'restore-jupyter-cache: an execution restore misses after an environment change, and falls back after a lecture edit (#270)'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: unit-exec-seed
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: The seed's lectures, with another environment
+        run: |
+          mkdir -p harness/lectures
+          printf 'harness-env-salt: %s-unit-exec-changed\n' "$SALT" > harness/environment.yml
+          printf '%% harness salt: %s-unit-exec\n' "$SALT" > harness/lectures/note.md
+
+      - name: Restore (read-only, expecting a miss)
+        id: changed-env
+        uses: ./restore-jupyter-cache
+        with:
+          cache-type: 'execution'
+          environment: 'harness/environment.yml'
+          source-dir: 'harness/lectures'
+
+      - name: Assert the changed environment missed
+        env:
+          CACHE_HIT: ${{ steps.changed-env.outputs.cache-hit }}
+          CACHE_KEY: ${{ steps.changed-env.outputs.cache-key }}
+        run: |
+          [ "$CACHE_HIT" = "false" ] || { echo "::error::cache-hit: expected [false], got [$CACHE_HIT] with key [$CACHE_KEY]: outputs executed under another environment were restored (#270)"; exit 1; }
+          [ -z "$CACHE_KEY" ] || { echo "::error::cache-key: expected empty, got [$CACHE_KEY]"; exit 1; }
+          [ ! -e _build/.jupyter_cache ] || { echo "::error::_build/.jupyter_cache exists after a miss: something was restored"; exit 1; }
+          echo "✅ an environment change missed the execution cache, so every lecture would execute"
+
+      - name: The seed's environment, with a lecture edited
+        run: |
+          printf 'harness-env-salt: %s-unit-exec\n' "$SALT" > harness/environment.yml
+          printf '%% harness salt: %s-unit-exec, edited\n' "$SALT" > harness/lectures/note.md
+
+      - name: Restore (read-only, expecting the fallback)
+        id: edited-lecture
+        uses: ./restore-jupyter-cache
+        with:
+          cache-type: 'execution'
+          environment: 'harness/environment.yml'
+          source-dir: 'harness/lectures'
+          fail-on-miss: 'true'
+
+      - name: Assert the lecture edit fell back to the seed's cache
+        env:
+          CACHE_KEY: ${{ steps.edited-lecture.outputs.cache-key }}
+          ENV_PREFIX: jupyter-cache-${{ hashFiles('harness/environment.yml') }}--
+        run: |
+          case "$CACHE_KEY" in
+            "$ENV_PREFIX"*) ;;
+            *) echo "::error::cache-key: expected a key that starts [$ENV_PREFIX], got [$CACHE_KEY]"; exit 1 ;;
+          esac
+          [ "$(cat _build/.jupyter_cache/STAMP)" = "$SALT-unit-exec" ] || { echo "::error::payload STAMP mismatch: got [$(cat _build/.jupyter_cache/STAMP)]: the fallback did not restore the seed's cache"; exit 1; }
+          echo "✅ a lecture edit fell back to the seed's execution cache, within the same environment"
+
+  # #228: the custom key and path, as a caller writes them. Both used to be
+  # expanded into the run: text, where the shell read a '$' in the path as a
+  # variable: 'harness/$HARNESS_UNSET cache' became 'harness/ cache', which
+  # does not exist, so nothing was saved and the restore below missed.
+  unit-custom-seed:
+    name: 'restore-jupyter-cache: seed a custom key, into a path holding a space and a $ (#228)'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CACHE_DIR: 'harness/$HARNESS_UNSET cache'
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Restore under a custom key (save mode, expecting a miss)
+        id: restore
+        uses: ./restore-jupyter-cache
+        with:
+          key: harness-custom-${{ env.SALT }}
+          path: ${{ env.CACHE_DIR }}
+          save-cache: 'true'
+
+      - name: Assert outputs report a miss
+        env:
+          CACHE_HIT: ${{ steps.restore.outputs.cache-hit }}
+          CACHE_KEY: ${{ steps.restore.outputs.cache-key }}
+        run: |
+          [ "$CACHE_HIT" = "false" ] || { echo "::error::cache-hit: expected [false], got [$CACHE_HIT]"; exit 1; }
+          [ -z "$CACHE_KEY" ] || { echo "::error::cache-key: expected empty, got [$CACHE_KEY]"; exit 1; }
+          echo "✅ miss reported correctly (cache-hit=false, cache-key empty)"
+
+      # Written after the action ran, at the path as written: the post: hook
+      # saves it under the custom key at job end.
+      - name: Write payload for the downstream restore job
+        run: |
+          mkdir -p "$CACHE_DIR"
+          printf '%s-unit-custom\n' "$SALT" > "$CACHE_DIR/STAMP"
+
+  unit-custom-restore:
+    name: 'restore-jupyter-cache: restore a custom key, into a path holding a space and a $ (#228)'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: unit-custom-seed
+    env:
+      CACHE_DIR: 'harness/$HARNESS_UNSET cache'
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Restore under the custom key (read-only)
+        id: restore
+        uses: ./restore-jupyter-cache
+        with:
+          key: harness-custom-${{ env.SALT }}
+          path: ${{ env.CACHE_DIR }}
+
+      # A custom key is restored as given, with no run ID appended, so the
+      # seed's key matches exactly.
+      - name: Assert the hit, the key, and the payload at the path as written
+        env:
+          CACHE_HIT: ${{ steps.restore.outputs.cache-hit }}
+          CACHE_KEY: ${{ steps.restore.outputs.cache-key }}
+          EXPECTED_KEY: harness-custom-${{ env.SALT }}
+        run: |
+          [ "$CACHE_HIT" = "true" ] || { echo "::error::cache-hit: expected [true], got [$CACHE_HIT]. If the seed job warned that its path does not exist, the path was read as shell (#228)"; exit 1; }
+          [ "$CACHE_KEY" = "$EXPECTED_KEY" ] || { echo "::error::cache-key: expected [$EXPECTED_KEY], got [$CACHE_KEY]"; exit 1; }
+          STAMP="$CACHE_DIR/STAMP"
+          [ -f "$STAMP" ] || { echo "::error::nothing was restored at [$STAMP]"; find harness -maxdepth 2 | sort; exit 1; }
+          [ "$(cat "$STAMP")" = "$SALT-unit-custom" ] || { echo "::error::payload STAMP mismatch: got [$(cat "$STAMP")]"; exit 1; }
+          echo "✅ the custom key restored exactly, into the path as written"
+
+  # #228: a line break in key or path would end the value it is written to
+  # $GITHUB_OUTPUT in and start another output. Each second line here is an
+  # output the action reads, so before the check both steps passed, having
+  # set restore-keys and path from it. The control, the same key on one line,
+  # passes (a miss), so each failure is the line break's.
+  unit-line-break:
+    name: 'restore-jupyter-cache: a key or path holding a line break fails before any output is written (#228)'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: 'control: the key on one line'
+        id: one-line
+        continue-on-error: true
+        uses: ./restore-jupyter-cache
+        with:
+          key: harness-line-${{ env.SALT }}
+
+      - name: 'refused: a key with a second output on its next line'
+        id: key
+        continue-on-error: true
+        uses: ./restore-jupyter-cache
+        with:
+          key: |-
+            harness-line-${{ env.SALT }}
+            restore-keys=harness-injected-${{ env.SALT }}
+
+      - name: 'refused: a path with a second output on its next line'
+        id: path
+        continue-on-error: true
+        uses: ./restore-jupyter-cache
+        with:
+          key: harness-line-${{ env.SALT }}
+          path: |-
+            _build
+            path=harness-injected
+
+      - name: Assert the control passed, and each line break failed the action
+        env:
+          ONE_LINE: ${{ steps.one-line.outcome }}
+          KEY: ${{ steps.key.outcome }}
+          KEY_HIT: ${{ steps.key.outputs.cache-hit }}
+          PATH_OUTCOME: ${{ steps.path.outcome }}
+          PATH_HIT: ${{ steps.path.outputs.cache-hit }}
+        run: |
+          [ "$ONE_LINE" = "success" ] || { echo "::error::the single-line key reported [$ONE_LINE]: it must pass (a miss), or the failures below prove nothing"; exit 1; }
+          [ "$KEY" = "failure" ] || { echo "::error::a key holding a line break reported [$KEY]: it must fail before the key is written to GITHUB_OUTPUT (#228)"; exit 1; }
+          [ "$PATH_OUTCOME" = "failure" ] || { echo "::error::a path holding a line break reported [$PATH_OUTCOME]: it must fail before the path is written to GITHUB_OUTPUT (#228)"; exit 1; }
+          [ "$KEY_HIT" = "false" ] && [ "$PATH_HIT" = "false" ] || { echo "::error::cache-hit after a refused input: expected [false] and [false], got [$KEY_HIT] and [$PATH_HIT]"; exit 1; }
+          [ ! -e harness-injected ] || { echo "::error::harness-injected exists: the path's second line was used"; exit 1; }
+          echo "✅ the single-line key passed, and a line break in key or path failed the action before the restore"
+
+  # #236: an input outside its accepted values used to pass unchecked. The
+  # steps compare them exactly, and an `if:` case-insensitively, so
+  # save-cache 'True' registered the job-end save under a key without the run
+  # ID, cache-type 'exec' restored the build cache, and fail-on-miss 'yes'
+  # was false; an empty path put the execution cache in /.jupyter_cache. Each
+  # case below differs from the control in one input, and each passed before
+  # the check. 'True' is quoted: unquoted, YAML reads it as the boolean, and
+  # the action receives 'true'.
+  unit-input-values:
+    name: 'restore-jupyter-cache: a value outside an input''s accepted values, or an empty path, fails before anything is restored (#236)'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Create salted fixture (distinct salt — nothing ever saved for it)
+        run: |
+          mkdir -p harness
+          printf 'harness-env-salt: %s-unit-values\n' "$SALT" > harness/environment.yml
+
+      - name: 'control: build, read-only, a miss'
+        id: control
+        continue-on-error: true
+        uses: ./restore-jupyter-cache
+        with:
+          cache-type: 'build'
+          environment: 'harness/environment.yml'
+          save-cache: 'false'
+          fail-on-miss: 'false'
+
+      - name: "refused: cache-type 'exec'"
+        id: exec
+        continue-on-error: true
+        uses: ./restore-jupyter-cache
+        with:
+          cache-type: 'exec'
+          environment: 'harness/environment.yml'
+
+      - name: "refused: save-cache 'True'"
+        id: save-true
+        continue-on-error: true
+        uses: ./restore-jupyter-cache
+        with:
+          environment: 'harness/environment.yml'
+          save-cache: 'True'
+
+      - name: "refused: save-cache 'True', with a custom key"
+        id: key-save-true
+        continue-on-error: true
+        uses: ./restore-jupyter-cache
+        with:
+          key: harness-values-${{ env.SALT }}
+          save-cache: 'True'
+
+      - name: "refused: fail-on-miss 'yes'"
+        id: miss-yes
+        continue-on-error: true
+        uses: ./restore-jupyter-cache
+        with:
+          environment: 'harness/environment.yml'
+          fail-on-miss: 'yes'
+
+      - name: 'refused: an empty path, with the execution cache'
+        id: empty-path
+        continue-on-error: true
+        uses: ./restore-jupyter-cache
+        with:
+          cache-type: 'execution'
+          path: ''
+
+      - name: Assert the control passed, each refused value failed, and nothing was restored
+        env:
+          RESULTS: |
+            passed|control|${{ steps.control.outcome }}|${{ steps.control.outputs.cache-hit }}
+            refused|exec|${{ steps.exec.outcome }}|${{ steps.exec.outputs.cache-hit }}
+            refused|save-true|${{ steps.save-true.outcome }}|${{ steps.save-true.outputs.cache-hit }}
+            refused|key-save-true|${{ steps.key-save-true.outcome }}|${{ steps.key-save-true.outputs.cache-hit }}
+            refused|miss-yes|${{ steps.miss-yes.outcome }}|${{ steps.miss-yes.outputs.cache-hit }}
+            refused|empty-path|${{ steps.empty-path.outcome }}|${{ steps.empty-path.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          bad=0 n=0
+          while IFS='|' read -r want id outcome hit; do
+            [ -n "$want" ] || continue
+            n=$((n + 1))
+            if [ "$want" = passed ]; then expect=success; else expect=failure; fi
+            if [ "$outcome" != "$expect" ] || [ "$hit" != false ]; then
+              echo "::error::$id: expected outcome [$expect] and cache-hit [false], got [$outcome] and [$hit]"
+              bad=1
+            else
+              echo "✓ $id: outcome=$outcome"
+            fi
+          done <<< "$RESULTS"
+          [ "$n" -eq 6 ] || { echo "::error::expected 6 cases, read $n"; exit 1; }
+          [ ! -e _build ] || { echo "::error::_build exists: something was restored"; exit 1; }
+          [ ! -e /.jupyter_cache ] || { echo "::error::/.jupyter_cache exists: the empty path was used"; exit 1; }
+          [ "$bad" -eq 0 ]
+          echo "✅ the control passed, and every value outside its accepted set failed the action before the restore"
+
+  # ==========================================================================
+  # setup-environment — standard-mode conda cache, two-run miss→hit chain
+  # (PLAN item 9: the #33/#78 cache fix had never been confirmed by CI)
+  # ==========================================================================
+
+  env-seed:
+    name: 'setup-environment: standard mode, cold conda cache'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Create salted fixture
+        run: |
+          cp -r .github/fixtures/mini-lectures harness
+          printf '\n# harness-salt: %s-book\n' "$SALT" >> harness/environment.yml
+          printf '%% harness salt: %s-book\n' "$SALT" > harness/lectures/salt.md
+
+      - name: Setup environment
+        id: setup
+        uses: ./setup-environment
+        with:
+          environment: 'harness/environment.yml'
+
+      - name: Assert standard mode and no exact cache hit
+        env:
+          CONTAINER_MODE: ${{ steps.setup.outputs.container-mode }}
+          CONDA_CACHE_HIT: ${{ steps.setup.outputs.conda-cache-hit }}
+        run: |
+          [ "$CONTAINER_MODE" = "false" ] || { echo "::error::container-mode: expected [false], got [$CONTAINER_MODE]"; exit 1; }
+          [ "$CONDA_CACHE_HIT" != "true" ] || { echo "::error::conda-cache-hit=true on a salted (never-cached) environment"; exit 1; }
+          echo "✅ no exact hit on a salted environment file: built fresh, or from another run's cache through the fallback (saved at job end)"
+
+  env-hit-build:
+    name: 'setup-environment: warm conda cache + build-lectures on the restored env'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: env-seed
+    steps:
+      # Full history, so build-lectures' git check reads "Git history
+      # available" rather than warning about a shallow clone on every run. The
+      # fixture is an untracked copy, so its dates are not what this tests.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Recreate salted fixture
+        run: |
+          cp -r .github/fixtures/mini-lectures harness
+          printf '\n# harness-salt: %s-book\n' "$SALT" >> harness/environment.yml
+          printf '%% harness salt: %s-book\n' "$SALT" > harness/lectures/salt.md
+
+      - name: Setup environment
+        id: setup
+        uses: ./setup-environment
+        with:
+          environment: 'harness/environment.yml'
+
+      - name: Assert exact conda cache hit
+        env:
+          CONDA_CACHE_HIT: ${{ steps.setup.outputs.conda-cache-hit }}
+        run: |
+          [ "$CONDA_CACHE_HIT" = "true" ] || { echo "::error::conda-cache-hit: expected [true] on second run, got [$CONDA_CACHE_HIT] — conda env caching is broken (#33/#78 regression)"; exit 1; }
+          echo "✅ warm run: conda environment restored from cache"
+
+      # Building on the restored (not freshly created) env is the point: it
+      # proves the cached environment is functional, not just present.
+      - name: Build lectures (html)
+        id: build
+        uses: ./build-lectures
+        with:
+          builder: 'html'
+          source-dir: 'harness/lectures'
+          output-dir: 'harness'
+
+      - name: Assert build output and executed cell
+        env:
+          BUILD_PATH: ${{ steps.build.outputs.build-path }}
+        run: |
+          [ "$BUILD_PATH" = "harness/_build/html" ] || { echo "::error::build-path: expected [harness/_build/html], got [$BUILD_PATH]"; exit 1; }
+          [ -f harness/_build/html/index.html ] || { echo "::error::no index.html produced"; exit 1; }
+          grep -q "sum of squares: 285" harness/_build/html/lecture1.html || { echo "::error::executed cell output missing from HTML — execution did not run"; exit 1; }
+          [ -f harness/_build/.jupyter_cache/global.db ] || { echo "::error::_build/.jupyter_cache/global.db missing — execution cache was not populated"; exit 1; }
+          echo "✅ build-lectures produced an executed site from the cache-restored env"
+
+  env-version-bump:
+    # #205: bumping cache-version must build a fresh environment. A salted
+    # version matches no cache, so a restore-key chain that stays within one
+    # version restores nothing and conda-cache-hit is empty. A chain that
+    # leaves cache-version out restores env-seed's cache, which holds this
+    # same environment file, and reports 'false'.
+    name: 'setup-environment: a cache-version bump builds a fresh environment'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: env-seed
+    steps:
+      - uses: actions/checkout@v7
+
+      # Same salt as env-seed: only cache-version differs from its cache.
+      - name: Recreate salted fixture
+        run: |
+          cp -r .github/fixtures/mini-lectures harness
+          printf '\n# harness-salt: %s-book\n' "$SALT" >> harness/environment.yml
+          printf '%% harness salt: %s-book\n' "$SALT" > harness/lectures/salt.md
+
+      - name: Setup environment under a new cache-version
+        id: setup
+        uses: ./setup-environment
+        with:
+          environment: 'harness/environment.yml'
+          cache-version: bump-${{ env.SALT }}
+
+      - name: Assert nothing was restored, and the fresh environment works
+        env:
+          CONDA_CACHE_HIT: ${{ steps.setup.outputs.conda-cache-hit }}
+        run: |
+          [ -z "$CONDA_CACHE_HIT" ] || { echo "::error::conda-cache-hit: expected empty (nothing restored) after a cache-version bump, got [$CONDA_CACHE_HIT]. 'false' means a restore-keys fallback restored another version's environment, so the bump did not build a fresh one (#205)"; exit 1; }
+          "$CONDA/envs/quantecon/bin/python" -c 'import myst_nb' \
+            || { echo "::error::the freshly built environment cannot import myst_nb"; exit 1; }
+          echo "✅ a cache-version bump restored nothing and built the environment fresh"
+
+  env-file-edit:
+    # #205, the other half: under the same cache-version, an edited
+    # environment file must still restore the latest environment of that
+    # version through the fallback, and update it, so that an edit does not
+    # cost a full build. env-seed has saved a cache under this version, so
+    # the fallback always has one to find, and conda-cache-hit is 'false'.
+    name: 'setup-environment: an edited environment file restores through the fallback'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: env-seed
+    steps:
+      - uses: actions/checkout@v7
+
+      # env-seed's fixture plus one line, so the file's hash differs from its
+      # cache and only the fallback can match.
+      - name: Recreate salted fixture, then edit its environment file
+        run: |
+          cp -r .github/fixtures/mini-lectures harness
+          printf '\n# harness-salt: %s-book\n' "$SALT" >> harness/environment.yml
+          printf '%% harness salt: %s-book\n' "$SALT" > harness/lectures/salt.md
+          printf '# harness-edit: %s\n' "$SALT" >> harness/environment.yml
+
+      - name: Setup environment
+        id: setup
+        uses: ./setup-environment
+        with:
+          environment: 'harness/environment.yml'
+
+      - name: Assert the fallback restored an environment, and it works
+        env:
+          CONDA_CACHE_HIT: ${{ steps.setup.outputs.conda-cache-hit }}
+        run: |
+          [ "$CONDA_CACHE_HIT" = "false" ] || { echo "::error::conda-cache-hit: expected [false] (restored through the restore-keys fallback) for an edited environment file, got [$CONDA_CACHE_HIT]. Empty means the fallback found nothing under this cache-version although env-seed saved a cache there, so every edit would cost a full build (#205)"; exit 1; }
+          "$CONDA/envs/quantecon/bin/python" -c 'import myst_nb' \
+            || { echo "::error::the restored and updated environment cannot import myst_nb"; exit 1; }
+          echo "✅ an edited environment file restored an earlier environment of its version, then updated it"
+
+  # ==========================================================================
+  # setup-environment — a restore must be an exact copy of the cache (#209)
+  # ==========================================================================
+  #
+  # setup-miniconda creates the environment fresh before the cache restore,
+  # and tar extracts over whatever is there without deleting what only the
+  # fresh environment has. The fixture above pins nothing, so its fresh and
+  # cached environments hold the same versions and a mix never shows. These
+  # jobs pin pip below what a fresh `conda create` installs, under their own
+  # salted cache-version, so a mixed restore leaves two pip records in
+  # conda-meta and, on a fallback restore, a pip that `conda env update`
+  # crashes on.
+
+  env-pinned-seed:
+    name: 'setup-environment: seed a pinned stack under its own cache-version'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Create the fixture, pinning pip
+        run: |
+          cp -r .github/fixtures/mini-lectures harness
+          sed -i 's/^  - pip$/  - pip=25.3/' harness/environment.yml
+          grep -qx '  - pip=25.3' harness/environment.yml \
+            || { echo "::error::fixture setup failed: pip is not pinned"; exit 1; }
+
+      - name: Setup environment
+        id: setup
+        uses: ./setup-environment
+        with:
+          environment: 'harness/environment.yml'
+          cache-version: pinned-${{ env.SALT }}
+
+      - name: Assert a true miss, and the pinned pip
+        env:
+          CONDA_CACHE_HIT: ${{ steps.setup.outputs.conda-cache-hit }}
+        run: |
+          [ -z "$CONDA_CACHE_HIT" ] || { echo "::error::conda-cache-hit: expected empty under a salted cache-version, got [$CONDA_CACHE_HIT]"; exit 1; }
+          version=$("$CONDA/envs/quantecon/bin/python" -m pip --version) || { echo "::error::pip does not run in the new environment"; exit 1; }
+          case "$version" in "pip 25.3 "*) ;; *) echo "::error::expected pip 25.3, got [$version]"; exit 1 ;; esac
+          echo "✅ built the pinned environment fresh: $version"
+
+  env-pinned-hit:
+    name: 'setup-environment: an exact hit restores the cached environment exactly'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: env-pinned-seed
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Recreate the pinned fixture
+        run: |
+          cp -r .github/fixtures/mini-lectures harness
+          sed -i 's/^  - pip$/  - pip=25.3/' harness/environment.yml
+
+      - name: Setup environment
+        id: setup
+        uses: ./setup-environment
+        with:
+          environment: 'harness/environment.yml'
+          cache-version: pinned-${{ env.SALT }}
+
+      - name: Assert an exact hit, with nothing of the fresh environment left
+        env:
+          CONDA_CACHE_HIT: ${{ steps.setup.outputs.conda-cache-hit }}
+        run: |
+          [ "$CONDA_CACHE_HIT" = "true" ] || { echo "::error::conda-cache-hit: expected [true], got [$CONDA_CACHE_HIT]"; exit 1; }
+          shopt -s nullglob
+          records=("$CONDA"/envs/quantecon/conda-meta/pip-[0-9]*.json)
+          if [ "${#records[@]}" -ne 1 ]; then
+            echo "::error::conda-meta holds ${#records[@]} pip records: the restore mixed the cached environment with the one setup-miniconda created (#209)"
+            printf '  %s\n' "${records[@]##*/}"
+            exit 1
+          fi
+          version=$("$CONDA/envs/quantecon/bin/python" -m pip --version) || { echo "::error::pip does not run in the restored environment (#209)"; exit 1; }
+          case "$version" in "pip 25.3 "*) ;; *) echo "::error::expected the cached pip 25.3, got [$version]"; exit 1 ;; esac
+          echo "✅ the exact hit restored the cached environment and nothing else: $version"
+
+  env-pinned-edit:
+    name: 'setup-environment: a fallback restore of a pinned stack updates cleanly'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: env-pinned-seed
+    steps:
+      - uses: actions/checkout@v7
+
+      # One more line than env-pinned-seed's file, so only the fallback
+      # matches; `conda env update` then runs pip for the pip: section.
+      - name: Recreate the pinned fixture, then edit it
+        run: |
+          cp -r .github/fixtures/mini-lectures harness
+          sed -i 's/^  - pip$/  - pip=25.3/' harness/environment.yml
+          printf '# harness-edit: %s\n' "$SALT" >> harness/environment.yml
+
+      - name: Setup environment
+        id: setup
+        uses: ./setup-environment
+        with:
+          environment: 'harness/environment.yml'
+          cache-version: pinned-${{ env.SALT }}
+
+      - name: Assert the fallback restored and updated a single environment
+        env:
+          CONDA_CACHE_HIT: ${{ steps.setup.outputs.conda-cache-hit }}
+        run: |
+          [ "$CONDA_CACHE_HIT" = "false" ] || { echo "::error::conda-cache-hit: expected [false] (the fallback), got [$CONDA_CACHE_HIT]"; exit 1; }
+          shopt -s nullglob
+          records=("$CONDA"/envs/quantecon/conda-meta/pip-[0-9]*.json)
+          if [ "${#records[@]}" -ne 1 ]; then
+            echo "::error::conda-meta holds ${#records[@]} pip records: the restore mixed the cached environment with the one setup-miniconda created (#209)"
+            printf '  %s\n' "${records[@]##*/}"
+            exit 1
+          fi
+          version=$("$CONDA/envs/quantecon/bin/python" -m pip --version) || { echo "::error::pip does not run in the updated environment (#209)"; exit 1; }
+          case "$version" in "pip 25.3 "*) ;; *) echo "::error::expected pip 25.3, got [$version]"; exit 1 ;; esac
+          echo "✅ the fallback restore was updated cleanly: $version"
+
+  build-fail-guard:
+    # The negative half of the build-lectures contract. env-hit-build proves a
+    # successful build reports success; this proves a *failed* build still
+    # fails the step. Both directions matter, and this one guards the fix in
+    # this PR: build-lectures returns its status by ending the script rather
+    # than via the exit builtin (see build-lectures/action.yml), and any future
+    # edit that drops that trailing `(exit "$BUILD_EXIT_CODE")` — or appends a
+    # command after it — would silently discard the status and turn every
+    # broken consumer build into a pass. Nothing else in the harness notices.
+    name: 'build-lectures: a failing build fails the step'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: env-seed
+    steps:
+      # Full history, so build-lectures' git check reads "Git history
+      # available" rather than warning about a shallow clone on every run. The
+      # fixture is an untracked copy, so its dates are not what this tests.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # Same salt as env-seed, so the conda env restores from its cache.
+      - name: Recreate salted fixture with a deliberately broken page
+        run: |
+          cp -r .github/fixtures/mini-lectures harness
+          printf '\n# harness-salt: %s-book\n' "$SALT" >> harness/environment.yml
+          printf '%% harness salt: %s-book\n' "$SALT" > harness/lectures/salt.md
+          # Derive the broken page from the good one so its frontmatter and
+          # kernelspec stay valid — the build must fail on the raised
+          # AssertionError, not on a malformed document.
+          sed -e 's/^# An Executed Lecture$/# A Deliberately Broken Lecture/' \
+              -e 's/^assert total == 285$/assert total == 0, "harness: deliberate build failure"/' \
+              harness/lectures/lecture1.md > harness/lectures/broken.md
+          printf '  - file: broken\n' >> harness/lectures/_toc.yml
+          grep -q 'assert total == 0' harness/lectures/broken.md \
+            || { echo "::error::fixture setup failed — broken.md has no failing cell"; exit 1; }
+
+      - name: Setup environment
+        uses: ./setup-environment
+        with:
+          environment: 'harness/environment.yml'
+
+      # Expect ::error:: annotations from build-lectures' own failure reporter
+      # in this job's log — they are the action working correctly.
+      # The artifact is named for this job: bjc-fail-guard's build-lectures@v0
+      # uploads execution-reports-html in the same run, and a name can be used
+      # only once in a run.
+      - name: Build lectures (expected to fail)
+        id: build
+        continue-on-error: true
+        uses: ./build-lectures
+        with:
+          builder: 'html'
+          source-dir: 'harness/lectures'
+          output-dir: 'harness'
+          upload-failure-reports: 'true'
+          failure-artifact-name: 'build-fail-guard-reports'
+
+      - name: Assert the build failure propagated
+        env:
+          OUTCOME: ${{ steps.build.outcome }}
+        run: |
+          [ "$OUTCOME" = "failure" ] || { echo "::error::build-lectures reported [$OUTCOME] for a build whose execution raised — a failing build must fail the step"; exit 1; }
+
+          # Attribute the red. A `failure` outcome on its own is also satisfied
+          # by a build that died on some unrelated -W warning, which would let
+          # this job stay green while the property it guards was broken.
+          # myst-nb writes the execution traceback to
+          # <sphinx outdir>/reports/<docname>.err.log (myst_nb/sphinx_.py), and
+          # `jb build harness/lectures --path-output harness` with builder html
+          # puts outdir at harness/_build/html. Hard-coded rather than globbed:
+          # this is the same path build-lectures ships in upload-failure-reports,
+          # so if jupyter-book ever relocates reports/ this goes red here rather
+          # than that upload silently producing an empty artifact.
+          # Keep the $OUTCOME check above this one — a stale err.log survives an
+          # incremental rebuild that exits 0, so the file existing is not by
+          # itself evidence that the build failed.
+          REPORT=harness/_build/html/reports/broken.err.log
+          if [ ! -f "$REPORT" ]; then
+            echo "::error::the build failed but never wrote $REPORT — the red is not attributable to the staged execution error. If jupyter-book moved the execution-report directory, fix this path and build-lectures' upload-failure-reports paths together."
+            find harness -maxdepth 3 -type d -print || true
+            exit 1
+          fi
+          grep -q 'harness: deliberate build failure' "$REPORT" \
+            || { echo "::error::$REPORT is not the failure this job stages (missing the fixture's assertion message)"; sed -n '1,60p' "$REPORT"; exit 1; }
+
+          echo "✅ a failing build fails the step, and the red is the staged CellExecutionError ($REPORT)"
+
+      # #243: upload-artifact skips hidden paths unless include-hidden-files is
+      # set, even a path it is given by name, so the artifact used to hold the
+      # reports alone. The upload finished in an earlier step, but the
+      # artifact service's listing can lag it by seconds, as deploy-pages'
+      # does (#359), so a download that misses is tried again after 15 s and
+      # 60 s. The third miss fails the job.
+      - name: Download the failure artifact
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: build-fail-guard-reports
+          path: ${{ runner.temp }}/failure-reports
+
+      - name: Wait 15 s, if the download missed
+        if: steps.download.outcome == 'failure'
+        run: sleep 15
+
+      - name: Download the failure artifact, second attempt
+        id: download-2
+        if: steps.download.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: build-fail-guard-reports
+          path: ${{ runner.temp }}/failure-reports
+
+      - name: Wait 60 s, if it missed again
+        if: steps.download-2.outcome == 'failure'
+        run: sleep 60
+
+      - name: Download the failure artifact, third attempt
+        id: download-3
+        if: steps.download-2.outcome == 'failure'
+        uses: actions/download-artifact@v8
+        with:
+          name: build-fail-guard-reports
+          path: ${{ runner.temp }}/failure-reports
+
+      - name: Assert the failure artifact holds the reports and the execution cache
+        run: |
+          # The artifact's root is harness/_build, the paths' common ancestor.
+          DIR="$RUNNER_TEMP/failure-reports"
+          [ -f "$DIR/html/reports/broken.err.log" ] \
+            || { echo "::error::the failure artifact has no html/reports/broken.err.log"; find "$DIR" -maxdepth 3 | sort; exit 1; }
+          [ -f "$DIR/.jupyter_cache/global.db" ] \
+            || { echo "::error::the failure artifact has no .jupyter_cache/global.db: upload-failure-reports promises the execution cache, and upload-artifact leaves out hidden paths unless include-hidden-files is set (#243)"; find "$DIR" -maxdepth 3 | sort; exit 1; }
+          echo "✅ the failure artifact holds the staged err.log and the execution cache"
+
+  build-display-error-guard:
+    # #247: the failure -W misses. build-fail-guard stages a cell that raises,
+    # which -W catches. This stages one whose exception is raised while IPython
+    # displays the result. The kernel reports that cell as successful, so
+    # nbclient does not raise, myst-nb renders the traceback without a warning,
+    # jb build exits 0, and the page is published with the traceback on it.
+    # build-lectures' error-outputs check is what fails it.
+    #
+    # The cell raises inside display(), which is how a figure reaches the page
+    # (plt.show(), or the inline backend after the cell). Not as the cell's last
+    # value: since ipykernel 7.3.0 (ipython/ipykernel#1521) an error while the
+    # displayhook formats that value fails the cell, and -W catches it. An error
+    # inside display() still leaves the cell successful (ipykernel 7.4.0).
+    #
+    # One fixture, four builds: fail, warn, ignore, and an invalid value. Only
+    # the first executes anything. The later ones find every page up to date and
+    # read nothing, but the check reads _build/jupyter_execute, which the first
+    # build wrote, so each sees the same notebooks. raises.md is the control: a
+    # cell tagged raises-exception, whose error output must not be counted, so
+    # error-output-count is 1, not 2.
+    name: 'build-lectures: an error raised while displaying a result fails the step'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: env-seed
+    steps:
+      # Full history, as in build-fail-guard.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # Same salt as env-seed, so the conda env restores from its cache. Both
+      # pages are derived from lecture1.md, as build-fail-guard's is, so their
+      # frontmatter and kernelspec stay valid.
+      - name: Recreate salted fixture with a display-time error and an allowed one
+        run: |
+          cp -r .github/fixtures/mini-lectures harness
+          printf '\n# harness-salt: %s-book\n' "$SALT" >> harness/environment.yml
+          printf '%% harness salt: %s-book\n' "$SALT" > harness/lectures/salt.md
+          sed -e 's/^# An Executed Lecture$/# A Lecture Whose Display Fails/' \
+              harness/lectures/lecture1.md > harness/lectures/display_error.md
+          cat >> harness/lectures/display_error.md <<'EOF'
+
+          The cell below runs without error. IPython then raises while it
+          displays the object, which it prints as a traceback.
+
+          ```{code-cell} python3
+          from IPython.display import display
+
+          class DisplayFails:
+              def _repr_html_(self):
+                  raise ValueError("harness: deliberate display-time error")
+
+          display(DisplayFails())
+          ```
+
+          ```{code-cell} python3
+          print("harness: the next cell ran")
+          ```
+          EOF
+          sed -e 's/^# An Executed Lecture$/# A Lecture That Raises on Purpose/' \
+              harness/lectures/lecture1.md > harness/lectures/raises.md
+          cat >> harness/lectures/raises.md <<'EOF'
+
+          ```{code-cell} python3
+          :tags: [raises-exception]
+          raise RuntimeError("harness: an error the lecture means to show")
+          ```
+          EOF
+          printf '  - file: display_error\n  - file: raises\n' >> harness/lectures/_toc.yml
+          grep -q 'def _repr_html_' harness/lectures/display_error.md \
+            || { echo "::error::fixture setup failed — display_error.md has no failing display"; exit 1; }
+          grep -q 'raises-exception' harness/lectures/raises.md \
+            || { echo "::error::fixture setup failed — raises.md has no tagged cell"; exit 1; }
+
+      - name: Setup environment
+        uses: ./setup-environment
+        with:
+          environment: 'harness/environment.yml'
+
+      # Expect an ::error:: annotation for display_error.md in this job's log:
+      # it is the check working.
+      - name: Build lectures with error-outputs fail (expected to fail)
+        id: fail
+        continue-on-error: true
+        uses: ./build-lectures
+        with:
+          builder: 'html'
+          source-dir: 'harness/lectures'
+          output-dir: 'harness'
+          error-outputs: 'fail'
+
+      - name: Assert the display-time error failed the step, and only it
+        env:
+          OUTCOME: ${{ steps.fail.outcome }}
+          COUNT: ${{ steps.fail.outputs.error-output-count }}
+        run: |
+          [ "$OUTCOME" = "failure" ] || { echo "::error::build-lectures reported [$OUTCOME] for a page whose display raised — error-outputs: fail must fail the step (#247)"; exit 1; }
+          # Attribute the red, as build-fail-guard does. The count is set only by
+          # the check, so a failure with a count of 1 is the check's, on one cell.
+          [ "$COUNT" = "1" ] || { echo "::error::error-output-count: expected [1], the display_error cell alone (raises.md's tagged cell is allowed), got [$COUNT]"; exit 1; }
+          # The premise: -W saw nothing, so no report was written, and the page
+          # shows the traceback while the next cell still ran.
+          [ ! -e harness/_build/html/reports/display_error.err.log ] \
+            || { echo "::error::harness/_build/html/reports/display_error.err.log exists: myst-nb reported this failure itself, so the fixture no longer stages the case -W misses"; exit 1; }
+          # "output traceback" is the class myst-nb gives a rendered error output.
+          grep -q 'output traceback' harness/_build/html/display_error.html \
+            || { echo "::error::display_error.html does not show a traceback, so the fixture no longer stages a display-time error"; exit 1; }
+          grep -q 'harness: the next cell ran' harness/_build/html/display_error.html \
+            || { echo "::error::display_error.html lacks the next cell's output: the kernel stopped at the display error"; exit 1; }
+          # The control is real: its notebook holds an error output.
+          grep -q '"output_type": "error"' harness/_build/jupyter_execute/raises.ipynb \
+            || { echo "::error::raises.ipynb holds no error output, so the raises-exception control tests nothing"; exit 1; }
+          echo "✅ error-outputs: fail failed the step on the display-time error, and allowed the tagged cell"
+
+      - name: Build lectures with error-outputs warn
+        id: warn
+        continue-on-error: true
+        uses: ./build-lectures
+        with:
+          builder: 'html'
+          source-dir: 'harness/lectures'
+          output-dir: 'harness'
+          error-outputs: 'warn'
+
+      - name: Build lectures with error-outputs ignore
+        id: ignore
+        continue-on-error: true
+        uses: ./build-lectures
+        with:
+          builder: 'html'
+          source-dir: 'harness/lectures'
+          output-dir: 'harness'
+          error-outputs: 'ignore'
+
+      # Fails before the build, in seconds.
+      - name: Build lectures with an invalid error-outputs (expected to fail)
+        id: invalid
+        continue-on-error: true
+        uses: ./build-lectures
+        with:
+          builder: 'html'
+          source-dir: 'harness/lectures'
+          output-dir: 'harness'
+          error-outputs: 'loud'
+
+      - name: Assert warn passes and reports, ignore passes silently, and an invalid value builds nothing
+        env:
+          WARN_OUTCOME: ${{ steps.warn.outcome }}
+          WARN_COUNT: ${{ steps.warn.outputs.error-output-count }}
+          IGNORE_OUTCOME: ${{ steps.ignore.outcome }}
+          IGNORE_COUNT: ${{ steps.ignore.outputs.error-output-count }}
+          INVALID_OUTCOME: ${{ steps.invalid.outcome }}
+          INVALID_BUILD_PATH: ${{ steps.invalid.outputs.build-path }}
+        run: |
+          [ "$WARN_OUTCOME" = "success" ] || { echo "::error::error-outputs: warn reported [$WARN_OUTCOME]: it must pass"; exit 1; }
+          [ "$WARN_COUNT" = "1" ] || { echo "::error::error-outputs: warn gave error-output-count [$WARN_COUNT], expected [1]: it must still report the error"; exit 1; }
+          [ "$IGNORE_OUTCOME" = "success" ] || { echo "::error::error-outputs: ignore reported [$IGNORE_OUTCOME]: it must pass"; exit 1; }
+          [ -z "$IGNORE_COUNT" ] || { echo "::error::error-outputs: ignore gave error-output-count [$IGNORE_COUNT]: the check must not run"; exit 1; }
+          [ "$INVALID_OUTCOME" = "failure" ] || { echo "::error::error-outputs: 'loud' reported [$INVALID_OUTCOME]: an invalid value must fail the step"; exit 1; }
+          [ -z "$INVALID_BUILD_PATH" ] || { echo "::error::error-outputs: 'loud' set build-path [$INVALID_BUILD_PATH]: an invalid value must fail before the build"; exit 1; }
+          echo "✅ warn passed with the error reported, ignore passed without checking, and an invalid value failed before building"
+
+  build-cache-error-guard:
+    # #322: build-display-error-guard's error, on a page taken from the
+    # execution cache. myst-nb renders such a page from jupyter-cache's copy,
+    # outputs and all, but writes the notebook it read to jupyter_execute,
+    # without them, so a check that read only jupyter_execute saw nothing on
+    # it. build-lectures' check reads the cache's copy instead.
+    #
+    # One fixture, build-display-error-guard's, and three builds. The first
+    # executes the pages into the cache, with warn so that it passes. The
+    # other two take every page from the cache, with fail:
+    # - with --all over the same _build: a later build in the job that
+    #   rereads the pages, as html does after pdflatex in a book with parts,
+    #   and as the lecture matrix's retry does;
+    # - over nothing but _build/.jupyter_cache: a pull request's build over a
+    #   restored cache-type: 'execution' cache.
+    # raises.md is the control again: its tagged cell's error output comes
+    # from the cache too, and must still be allowed.
+    name: 'build-lectures: an error output on a page taken from the execution cache fails the step'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: env-seed
+    steps:
+      # Full history, as in build-fail-guard.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # build-display-error-guard's fixture, with the same salt as env-seed.
+      - name: Recreate salted fixture with a display-time error and an allowed one
+        run: |
+          cp -r .github/fixtures/mini-lectures harness
+          printf '\n# harness-salt: %s-book\n' "$SALT" >> harness/environment.yml
+          printf '%% harness salt: %s-book\n' "$SALT" > harness/lectures/salt.md
+          sed -e 's/^# An Executed Lecture$/# A Lecture Whose Display Fails/' \
+              harness/lectures/lecture1.md > harness/lectures/display_error.md
+          cat >> harness/lectures/display_error.md <<'EOF'
+
+          The cell below runs without error. IPython then raises while it
+          displays the object, which it prints as a traceback.
+
+          ```{code-cell} python3
+          from IPython.display import display
+
+          class DisplayFails:
+              def _repr_html_(self):
+                  raise ValueError("harness: deliberate display-time error")
+
+          display(DisplayFails())
+          ```
+
+          ```{code-cell} python3
+          print("harness: the next cell ran")
+          ```
+          EOF
+          sed -e 's/^# An Executed Lecture$/# A Lecture That Raises on Purpose/' \
+              harness/lectures/lecture1.md > harness/lectures/raises.md
+          cat >> harness/lectures/raises.md <<'EOF'
+
+          ```{code-cell} python3
+          :tags: [raises-exception]
+          raise RuntimeError("harness: an error the lecture means to show")
+          ```
+          EOF
+          printf '  - file: display_error\n  - file: raises\n' >> harness/lectures/_toc.yml
+          grep -q 'def _repr_html_' harness/lectures/display_error.md \
+            || { echo "::error::fixture setup failed — display_error.md has no failing display"; exit 1; }
+          grep -q 'raises-exception' harness/lectures/raises.md \
+            || { echo "::error::fixture setup failed — raises.md has no tagged cell"; exit 1; }
+
+      - name: Setup environment
+        uses: ./setup-environment
+        with:
+          environment: 'harness/environment.yml'
+
+      # Expect a ::warning:: annotation for display_error.md: warn reporting it.
+      - name: Build lectures, executing the pages into the cache, with error-outputs warn
+        id: execute
+        continue-on-error: true
+        uses: ./build-lectures
+        with:
+          builder: 'html'
+          source-dir: 'harness/lectures'
+          output-dir: 'harness'
+          error-outputs: 'warn'
+
+      - name: Assert the build executed the pages and cached them
+        env:
+          OUTCOME: ${{ steps.execute.outcome }}
+          COUNT: ${{ steps.execute.outputs.error-output-count }}
+        run: |
+          [ "$OUTCOME" = "success" ] || { echo "::error::the executing build reported [$OUTCOME]: with error-outputs: warn it must pass"; exit 1; }
+          [ "$COUNT" = "1" ] || { echo "::error::error-output-count: expected [1] from the build that executed display_error.md, got [$COUNT]"; exit 1; }
+          # Executed here, so written with its outputs.
+          grep -q '"output_type": "error"' harness/_build/jupyter_execute/display_error.ipynb \
+            || { echo "::error::harness/_build/jupyter_execute/display_error.ipynb holds no error output after the build that executed it"; exit 1; }
+          [ -d harness/_build/.jupyter_cache ] || { echo "::error::harness/_build/.jupyter_cache is missing: the pages were not cached"; exit 1; }
+          echo "✅ the pages executed, display_error.md's error was reported with warn, and the cache holds them"
+
+      # Expect an ::error:: annotation for display_error.md: the check working.
+      - name: Build lectures again with --all and error-outputs fail (expected to fail)
+        id: reread
+        continue-on-error: true
+        uses: ./build-lectures
+        with:
+          builder: 'html'
+          source-dir: 'harness/lectures'
+          output-dir: 'harness'
+          extra-args: '-W --keep-going --all'
+          error-outputs: 'fail'
+
+      - name: Assert the error output on the reread page failed the step
+        env:
+          OUTCOME: ${{ steps.reread.outcome }}
+          COUNT: ${{ steps.reread.outputs.error-output-count }}
+        run: |
+          [ "$OUTCOME" = "failure" ] || { echo "::error::build-lectures reported [$OUTCOME] for a page taken from the execution cache whose display raised — error-outputs: fail must fail the step (#322)"; exit 1; }
+          [ "$COUNT" = "1" ] || { echo "::error::error-output-count: expected [1], the display_error cell alone (raises.md's tagged cell is allowed), got [$COUNT]"; exit 1; }
+          # The premise: this build took the page from the cache, which leaves
+          # the notebook in jupyter_execute without outputs, while the page
+          # shows the cache's traceback.
+          if grep -q '"output_type": "error"' harness/_build/jupyter_execute/display_error.ipynb; then
+            echo "::error::harness/_build/jupyter_execute/display_error.ipynb holds an error output after a build that took it from the cache: myst-nb now writes the cached outputs, or executed the page again, so this job no longer stages #322's case"
+            exit 1
+          fi
+          grep -q 'output traceback' harness/_build/html/display_error.html \
+            || { echo "::error::display_error.html does not show a traceback, so the page taken from the cache does not carry the display-time error"; exit 1; }
+          echo "✅ error-outputs: fail failed the step on the error output of a page reread from the cache"
+
+      # As a pull request's build finds _build after restore-jupyter-cache
+      # with cache-type: 'execution'.
+      - name: Keep only the execution cache
+        run: |
+          find harness/_build -mindepth 1 -maxdepth 1 ! -name .jupyter_cache -exec rm -rf {} +
+          left=$(find harness/_build -mindepth 1 -maxdepth 1 -printf '%f\n')
+          [ "$left" = ".jupyter_cache" ] \
+            || { echo "::error::harness/_build holds more than .jupyter_cache: ${left//$'\n'/ }"; exit 1; }
+
+      # Expect an ::error:: annotation for display_error.md: the check working.
+      - name: Build lectures over the execution cache alone with error-outputs fail (expected to fail)
+        id: restored
+        continue-on-error: true
+        uses: ./build-lectures
+        with:
+          builder: 'html'
+          source-dir: 'harness/lectures'
+          output-dir: 'harness'
+          error-outputs: 'fail'
+
+      - name: Assert the error output on the page from the restored cache failed the step
+        env:
+          OUTCOME: ${{ steps.restored.outcome }}
+          COUNT: ${{ steps.restored.outputs.error-output-count }}
+        run: |
+          [ "$OUTCOME" = "failure" ] || { echo "::error::build-lectures reported [$OUTCOME] over a restored execution cache whose display_error page shows a traceback — error-outputs: fail must fail the step (#322)"; exit 1; }
+          [ "$COUNT" = "1" ] || { echo "::error::error-output-count: expected [1], the display_error cell alone (raises.md's tagged cell is allowed), got [$COUNT]"; exit 1; }
+          if grep -q '"output_type": "error"' harness/_build/jupyter_execute/display_error.ipynb; then
+            echo "::error::harness/_build/jupyter_execute/display_error.ipynb holds an error output after a build over the execution cache alone: myst-nb now writes the cached outputs, or executed the page again, so this job no longer stages #322's case"
+            exit 1
+          fi
+          grep -q 'output traceback' harness/_build/html/display_error.html \
+            || { echo "::error::display_error.html does not show a traceback, so the page taken from the cache does not carry the display-time error"; exit 1; }
+          [ ! -e harness/_build/html/reports/display_error.err.log ] \
+            || { echo "::error::harness/_build/html/reports/display_error.err.log exists: myst-nb reported a failure itself, so the page did not come from the cache"; exit 1; }
+          echo "✅ error-outputs: fail failed the step on the error output of a page from the restored execution cache"
+
+  build-jupyter-warning-guard:
+    # #300: under -W --keep-going, jb build exits 0 from a jupyter build
+    # whatever it warned about. sphinx-tojupyter's finish() calls exit() with 0
+    # inside Sphinx's build, before Sphinx turns the warnings --keep-going
+    # counted into status 1. build-lectures reads the warnings from jb's stderr
+    # and fails the step itself.
+    #
+    # The fixture is mini-lectures with the jupyter builder added: this job's
+    # copy of the environment file lists sphinx-tojupyter, which
+    # setup-environment installs over env-seed's environment after the
+    # fallback restore, and its _config.yml loads the extension. Four builds
+    # on one _build:
+    # - a clean one passes, so the check finds no warning in a build's
+    #   ordinary stderr;
+    # - broken.md, whose cell raises and has one after it, fails the build
+    #   step. error-outputs is ignore, so nothing else can fail it;
+    # - with --keep-going and no -W the same warnings pass, as Sphinx passes
+    #   them (--all reads, and executes, broken.md again);
+    # - the error-output check reports broken.md's cell as one that raised.
+    name: 'build-lectures: a warning fails a jupyter build under -W --keep-going'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: env-seed
+    steps:
+      - uses: actions/checkout@v7
+
+      # Same salt as env-seed. The pip list is the environment file's last
+      # block, and sphinx: is _config.yml's. broken.md is build-fail-guard's
+      # broken page with a cell after the failing one, and joins the book's
+      # table of contents after the clean build.
+      - name: Recreate salted fixture with the jupyter builder and a broken page
+        run: |
+          cp -r .github/fixtures/mini-lectures harness
+          [ "$(grep -E '^  - ' harness/environment.yml | tail -n 1)" = "  - pip:" ] \
+            || { echo "::error::fixture setup failed — the pip list is no longer environment.yml's last block"; exit 1; }
+          [ "$(grep -E '^[^ #]' harness/lectures/_config.yml | tail -n 1)" = "sphinx:" ] \
+            || { echo "::error::fixture setup failed — sphinx: is no longer _config.yml's last block"; exit 1; }
+          printf '    - sphinx-tojupyter\n' >> harness/environment.yml
+          printf '\n# harness-salt: %s-book\n' "$SALT" >> harness/environment.yml
+          printf '%% harness salt: %s-book\n' "$SALT" > harness/lectures/salt.md
+          printf '  extra_extensions: [sphinx_tojupyter]\n' >> harness/lectures/_config.yml
+          sed -e 's/^# An Executed Lecture$/# A Deliberately Broken Lecture/' \
+              -e 's/^assert total == 285$/assert total == 0, "harness: deliberate build failure"/' \
+              harness/lectures/lecture1.md > harness/lectures/broken.md
+          cat >> harness/lectures/broken.md <<'EOF'
+
+          ```{code-cell} python3
+          print("harness: the cell after the failing one")
+          ```
+          EOF
+          grep -q 'assert total == 0' harness/lectures/broken.md \
+            || { echo "::error::fixture setup failed — broken.md has no failing cell"; exit 1; }
+
+      - name: Setup environment
+        uses: ./setup-environment
+        with:
+          environment: 'harness/environment.yml'
+
+      - name: Build notebooks from a book with no warning
+        id: clean
+        continue-on-error: true
+        uses: ./build-lectures
+        with:
+          builder: 'jupyter'
+          source-dir: 'harness/lectures'
+          output-dir: 'harness'
+
+      - name: Assert the clean build passed, and add the broken page
+        env:
+          OUTCOME: ${{ steps.clean.outcome }}
+        run: |
+          [ "$OUTCOME" = "success" ] || { echo "::error::a jupyter build that should log no warning reported [$OUTCOME]: the check must find nothing in a build's ordinary stderr (#300)"; exit 1; }
+          [ -f harness/_build/jupyter/lecture1.ipynb ] || { echo "::error::harness/_build/jupyter/lecture1.ipynb is missing: the clean build did not build notebooks"; exit 1; }
+          printf '  - file: broken\n' >> harness/lectures/_toc.yml
+          echo "✅ a jupyter build with no warning passed"
+
+      # Expect an ::error:: annotation from build-lectures in this job's log:
+      # it is the check working.
+      - name: Build notebooks with a cell that raises (expected to fail)
+        id: guard
+        continue-on-error: true
+        uses: ./build-lectures
+        with:
+          builder: 'jupyter'
+          source-dir: 'harness/lectures'
+          output-dir: 'harness'
+          error-outputs: 'ignore'
+
+      - name: Assert the warnings failed the build step
+        env:
+          OUTCOME: ${{ steps.guard.outcome }}
+          BUILD_PATH: ${{ steps.guard.outputs.build-path }}
+        run: |
+          [ "$OUTCOME" = "failure" ] || { echo "::error::build-lectures reported [$OUTCOME] for a jupyter build whose cell raised, under -W --keep-going: jb build exits 0 there, and the action must fail the step on the warnings (#300)"; exit 1; }
+          # Attribute the red. build-path is set by the build step, so a
+          # failure with it set is not the input check's, and with ignore the
+          # error-output check does not run. The report is myst-nb's, written
+          # with its warning, so the warnings were the staged failure's.
+          [ "$BUILD_PATH" = "harness/_build/jupyter" ] || { echo "::error::build-path: expected [harness/_build/jupyter], got [$BUILD_PATH]: the step failed before the build"; exit 1; }
+          REPORT=harness/_build/jupyter/reports/broken.err.log
+          grep -q 'harness: deliberate build failure' "$REPORT" \
+            || { echo "::error::$REPORT does not hold the staged failure: the red is not attributable to it"; ls -R harness/_build/jupyter/reports || true; exit 1; }
+          # Cleared, so the next build's report shows that it executed
+          # broken.md, and warned, again.
+          rm -rf harness/_build/jupyter/reports
+          echo "✅ the jupyter build's warnings failed the step, and they were the staged failure's ($REPORT)"
+
+      - name: Build notebooks with the same cell, without -W
+        id: no-w
+        continue-on-error: true
+        uses: ./build-lectures
+        with:
+          builder: 'jupyter'
+          source-dir: 'harness/lectures'
+          output-dir: 'harness'
+          extra-args: '--keep-going --all'
+          error-outputs: 'ignore'
+
+      - name: Assert the build without -W passed, having warned
+        env:
+          OUTCOME: ${{ steps.no-w.outcome }}
+        run: |
+          [ "$OUTCOME" = "success" ] || { echo "::error::a jupyter build without -W reported [$OUTCOME]: a warning must fail only a build under -W"; exit 1; }
+          [ -f harness/_build/jupyter/reports/broken.err.log ] \
+            || { echo "::error::harness/_build/jupyter/reports/broken.err.log was not written again: the build did not execute broken.md, so it proves nothing about its warnings"; exit 1; }
+          echo "✅ the same warnings passed a jupyter build without -W"
+
+      # A login shell, as build-lectures runs it, for the environment's Python.
+      - name: Assert the error-output check reports the cell as one that raised
+        shell: bash -l {0}
+        run: |
+          # Its output holds workflow commands, so it is printed only on failure.
+          out=$(python build-lectures/check-error-outputs.py warn harness/lectures harness)
+          line=$(printf '%s\n' "$out" | grep -F 'harness/lectures/broken.md, code cell 1' | head -n 1)
+          case "$line" in
+            *"The cell raised, and the notebook stopped there"*)
+              echo "✅ the error-output check reported broken.md's cell as one that raised" ;;
+            *)
+              printf '%s\n' "$out"
+              echo "::error::broken.md's first cell raised, and the cell after it never ran, but the error-output check did not report it as a cell that raised (#300)"
+              false ;;
+          esac
+
+  build-nitpick:
+    # #97: nitpick, 'true' by default, passes -n to jb build for every
+    # builder. pdflatex and jupyter always had -n, and html had none.
+    # badref.md names a Python function that no page documents, a reference
+    # that Sphinx reports only in nitpicky mode. Each build has an output-dir
+    # of its own, so each reads every page: a build over another's _build
+    # reads none, and repeats none of its warnings.
+    # - html with nitpick on, before badref.md joins the book, passes, so -n
+    #   finds nothing in the fixture itself;
+    # - html with badref.md fails under -W with nitpick on, and passes with
+    #   it off;
+    # - jupyter likewise: jb build exits 0 there, and #300's check fails the
+    #   step on the warning -n adds, so -n and that check work together;
+    # - an invalid nitpick fails before the build.
+    # The environment file is build-jupyter-warning-guard's, for
+    # sphinx-tojupyter, so the two jobs share a conda cache key.
+    name: 'build-lectures: nitpick passes -n for every builder, so an unresolved reference fails the build, and nitpick: false drops it'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: env-seed
+    steps:
+      - uses: actions/checkout@v7
+
+      # Same salt as env-seed, and the same environment file and _config.yml
+      # as build-jupyter-warning-guard. badref.md has no code cell, and joins
+      # the table of contents after the first build.
+      - name: Recreate salted fixture with the jupyter builder and an unresolved reference
+        run: |
+          cp -r .github/fixtures/mini-lectures harness
+          [ "$(grep -E '^  - ' harness/environment.yml | tail -n 1)" = "  - pip:" ] \
+            || { echo "::error::fixture setup failed — the pip list is no longer environment.yml's last block"; exit 1; }
+          [ "$(grep -E '^[^ #]' harness/lectures/_config.yml | tail -n 1)" = "sphinx:" ] \
+            || { echo "::error::fixture setup failed — sphinx: is no longer _config.yml's last block"; exit 1; }
+          printf '    - sphinx-tojupyter\n' >> harness/environment.yml
+          printf '\n# harness-salt: %s-book\n' "$SALT" >> harness/environment.yml
+          printf '%% harness salt: %s-book\n' "$SALT" > harness/lectures/salt.md
+          printf '  extra_extensions: [sphinx_tojupyter]\n' >> harness/lectures/_config.yml
+          cat > harness/lectures/badref.md <<'EOF'
+          # A Lecture With an Unresolved Reference
+
+          This names {py:func}`harness_no_such_function`, which no page documents.
+          EOF
+
+      - name: Setup environment
+        uses: ./setup-environment
+        with:
+          environment: 'harness/environment.yml'
+
+      - name: Build the website from the fixture, with nitpick on
+        id: clean
+        continue-on-error: true
+        uses: ./build-lectures
+        with:
+          builder: 'html'
+          source-dir: 'harness/lectures'
+          output-dir: 'harness/clean'
+
+      - name: Assert the fixture passed with nitpick on, and add the unresolved reference
+        env:
+          OUTCOME: ${{ steps.clean.outcome }}
+        run: |
+          [ "$OUTCOME" = "success" ] || { echo "::error::an html build of the fixture with nitpick on reported [$OUTCOME]: -n must find nothing in the fixture itself, or the failures below are not the reference's (#97)"; exit 1; }
+          printf '  - file: badref\n' >> harness/lectures/_toc.yml
+          echo "✅ the fixture builds with nitpick on"
+
+      # Expect a "reference target not found" warning in the log of each
+      # build with nitpick on, and an ::error:: annotation from build-lectures
+      # for the jupyter one: they are the input working.
+      - name: Build the website with nitpick on (expected to fail)
+        id: html-on
+        continue-on-error: true
+        uses: ./build-lectures
+        with:
+          builder: 'html'
+          source-dir: 'harness/lectures'
+          output-dir: 'harness/html-on'
+          error-outputs: 'ignore'
+
+      - name: Build the website with nitpick off
+        id: html-off
+        continue-on-error: true
+        uses: ./build-lectures
+        with:
+          builder: 'html'
+          source-dir: 'harness/lectures'
+          output-dir: 'harness/html-off'
+          nitpick: 'false'
+          error-outputs: 'ignore'
+
+      - name: Build notebooks with nitpick on (expected to fail)
+        id: jupyter-on
+        continue-on-error: true
+        uses: ./build-lectures
+        with:
+          builder: 'jupyter'
+          source-dir: 'harness/lectures'
+          output-dir: 'harness/jupyter-on'
+          error-outputs: 'ignore'
+
+      - name: Build notebooks with nitpick off
+        id: jupyter-off
+        continue-on-error: true
+        uses: ./build-lectures
+        with:
+          builder: 'jupyter'
+          source-dir: 'harness/lectures'
+          output-dir: 'harness/jupyter-off'
+          nitpick: 'false'
+          error-outputs: 'ignore'
+
+      # Fails before the build, in seconds.
+      - name: Build with an invalid nitpick (expected to fail)
+        id: invalid
+        continue-on-error: true
+        uses: ./build-lectures
+        with:
+          builder: 'html'
+          source-dir: 'harness/lectures'
+          output-dir: 'harness/invalid'
+          nitpick: 'yes'
+
+      # Each pair differs in nitpick alone. build-path is set by the build
+      # step, so a failure with it set is not the input check's, and with
+      # error-outputs ignore the error-output check does not run.
+      - name: Assert nitpick on failed each build on the reference, off passed it, and an invalid value built nothing
+        env:
+          HTML_ON: ${{ steps.html-on.outcome }}|${{ steps.html-on.outputs.build-path }}
+          HTML_OFF: ${{ steps.html-off.outcome }}|${{ steps.html-off.outputs.build-path }}
+          JUPYTER_ON: ${{ steps.jupyter-on.outcome }}|${{ steps.jupyter-on.outputs.build-path }}
+          JUPYTER_OFF: ${{ steps.jupyter-off.outcome }}|${{ steps.jupyter-off.outputs.build-path }}
+          INVALID: ${{ steps.invalid.outcome }}|${{ steps.invalid.outputs.build-path }}
+        run: |
+          fail=0
+          check() {  # label got want why
+            if [ "$2" = "$3" ]; then
+              echo "✓ $1"
+            else
+              echo "::error::$1: expected outcome|build-path [$3], got [$2]: $4"
+              fail=1
+            fi
+          }
+          check 'html, nitpick on' "$HTML_ON" 'failure|harness/html-on/_build/html' 'under -W, -n must make the unresolved reference fail the html build (#97)'
+          check 'html, nitpick off' "$HTML_OFF" 'success|harness/html-off/_build/html' "nitpick: 'false' must leave -n out, and Sphinx does not report this reference without it"
+          check 'jupyter, nitpick on' "$JUPYTER_ON" 'failure|harness/jupyter-on/_build/jupyter' "jb build exits 0 here, and #300's check must fail the step on the warning -n adds"
+          check 'jupyter, nitpick off' "$JUPYTER_OFF" 'success|harness/jupyter-off/_build/jupyter' "nitpick: 'false' must leave out the -n the jupyter builder always had"
+          check "nitpick 'yes'" "$INVALID" 'failure|' 'an invalid value must fail before the build'
+          for page in harness/html-off/_build/html/badref.html harness/jupyter-off/_build/jupyter/badref.ipynb; do
+            [ -f "$page" ] || { echo "::error::$page is missing: the build with nitpick off did not build badref.md, so its pass proves nothing"; fail=1; }
+          done
+          [ "$fail" -eq 0 ] || exit 1
+          echo "✅ nitpick on failed the html and jupyter builds on the unresolved reference, off passed both, and an invalid value failed before building"
+
+  build-html-copy:
+    # #228: html-copy-pdf and html-copy-notebooks, which no other job here
+    # turns on. build-jupyter-cache sets both, but runs build-lectures at @v0,
+    # so its jobs test the release, not this pull request. The PDF and the
+    # notebooks are stand-ins, put where a pdflatex and a jupyter build under
+    # output-dir would leave them: what is tested is the copy into the site.
+    # #217: sub/lecture1.ipynb differs from lecture1.ipynb, so a flat copy
+    # loses one of them and has no sub/ to compare. A failed copy must fail
+    # the step, before the build, which a read-only destination stages: the
+    # hosted runner's user is not root.
+    name: 'build-lectures: html-copy-pdf and html-copy-notebooks copy the PDF and notebooks into the site'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: env-seed
+    steps:
+      # Full history, as in build-fail-guard.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # Same salt as env-seed, so the conda env restores from its cache.
+      - name: Recreate salted fixture, with a PDF and two notebooks to copy
+        run: |
+          cp -r .github/fixtures/mini-lectures harness
+          printf '\n# harness-salt: %s-book\n' "$SALT" >> harness/environment.yml
+          printf '%% harness salt: %s-book\n' "$SALT" > harness/lectures/salt.md
+          mkdir -p harness/_build/latex harness/_build/jupyter/sub
+          printf '%%PDF-1.4\n%% harness stand-in %s\n' "$SALT" > harness/_build/latex/harness-book.pdf
+          printf '{"cells": [], "metadata": {"harness": "%s"}, "nbformat": 4, "nbformat_minor": 5}\n' "$SALT" > harness/_build/jupyter/lecture1.ipynb
+          printf '{"cells": [], "metadata": {"harness": "%s-sub"}, "nbformat": 4, "nbformat_minor": 5}\n' "$SALT" > harness/_build/jupyter/sub/lecture1.ipynb
+
+      - name: Setup environment
+        uses: ./setup-environment
+        with:
+          environment: 'harness/environment.yml'
+
+      - name: Make the PDF destination read-only
+        run: |
+          mkdir -p harness/_build/html/_pdf harness/_build/html/_notebooks
+          chmod a-w harness/_build/html/_pdf
+
+      # Fails in staging, before the build, in seconds.
+      - name: Build lectures with the PDF copy failing (expected to fail)
+        id: pdf-copy-fails
+        continue-on-error: true
+        uses: ./build-lectures
+        with:
+          builder: 'html'
+          source-dir: 'harness/lectures'
+          output-dir: 'harness'
+          html-copy-pdf: 'true'
+          html-copy-notebooks: 'true'
+
+      # The PDF copy passes now, so the notebook copy is the one that fails.
+      - name: Make only the notebook destination read-only
+        run: |
+          chmod u+w harness/_build/html/_pdf
+          chmod a-w harness/_build/html/_notebooks
+
+      - name: Build lectures with the notebook copy failing (expected to fail)
+        id: notebook-copy-fails
+        continue-on-error: true
+        uses: ./build-lectures
+        with:
+          builder: 'html'
+          source-dir: 'harness/lectures'
+          output-dir: 'harness'
+          html-copy-pdf: 'true'
+          html-copy-notebooks: 'true'
+
+      # build-path is set by the build step alone, so an empty one means
+      # nothing was built.
+      - name: Assert a failed copy fails the step before the build
+        env:
+          PDF_OUTCOME: ${{ steps.pdf-copy-fails.outcome }}
+          PDF_BUILD_PATH: ${{ steps.pdf-copy-fails.outputs.build-path }}
+          NB_OUTCOME: ${{ steps.notebook-copy-fails.outcome }}
+          NB_BUILD_PATH: ${{ steps.notebook-copy-fails.outputs.build-path }}
+        run: |
+          chmod u+w harness/_build/html/_notebooks
+          [ "$PDF_OUTCOME" = "failure" ] || { echo "::error::html-copy-pdf into a read-only _pdf/ reported [$PDF_OUTCOME]: a failed copy must fail the step (#217)"; exit 1; }
+          [ -z "$PDF_BUILD_PATH" ] || { echo "::error::html-copy-pdf into a read-only _pdf/ set build-path [$PDF_BUILD_PATH]: a failed copy must fail before the build"; exit 1; }
+          [ "$NB_OUTCOME" = "failure" ] || { echo "::error::html-copy-notebooks into a read-only _notebooks/ reported [$NB_OUTCOME]: a failed copy must fail the step (#217)"; exit 1; }
+          [ -z "$NB_BUILD_PATH" ] || { echo "::error::html-copy-notebooks into a read-only _notebooks/ set build-path [$NB_BUILD_PATH]: a failed copy must fail before the build"; exit 1; }
+          [ ! -e harness/_build/html/index.html ] || { echo "::error::harness/_build/html/index.html exists: a build ran after a failed copy"; exit 1; }
+          echo "✅ a failed PDF copy and a failed notebook copy each failed the step, before the build"
+
+      - name: Build lectures (html, copying the PDF and the notebooks)
+        id: build
+        uses: ./build-lectures
+        with:
+          builder: 'html'
+          source-dir: 'harness/lectures'
+          output-dir: 'harness'
+          html-copy-pdf: 'true'
+          html-copy-notebooks: 'true'
+
+      - name: Assert the site was built with both copies in it
+        env:
+          BUILD_PATH: ${{ steps.build.outputs.build-path }}
+        run: |
+          [ "$BUILD_PATH" = "harness/_build/html" ] || { echo "::error::build-path: expected [harness/_build/html], got [$BUILD_PATH]"; exit 1; }
+          [ -f harness/_build/html/index.html ] || { echo "::error::no index.html produced"; exit 1; }
+          cmp harness/_build/latex/harness-book.pdf harness/_build/html/_pdf/harness-book.pdf \
+            || { echo "::error::html-copy-pdf: harness/_build/html/_pdf/harness-book.pdf is missing or differs from the PDF under _build/latex"; ls -la harness/_build/html/_pdf || true; exit 1; }
+          cmp harness/_build/jupyter/lecture1.ipynb harness/_build/html/_notebooks/lecture1.ipynb \
+            || { echo "::error::html-copy-notebooks: harness/_build/html/_notebooks/lecture1.ipynb is missing or differs from the notebook under _build/jupyter"; ls -laR harness/_build/html/_notebooks || true; exit 1; }
+          cmp harness/_build/jupyter/sub/lecture1.ipynb harness/_build/html/_notebooks/sub/lecture1.ipynb \
+            || { echo "::error::html-copy-notebooks: harness/_build/html/_notebooks/sub/lecture1.ipynb is missing or differs from the notebook under _build/jupyter/sub: a notebook must keep its path (#217)"; ls -laR harness/_build/html/_notebooks || true; exit 1; }
+          echo "✅ the html build copied the PDF into _pdf/, and each notebook into _notebooks/ at its own path"
+
+  build-engine-inputs:
+    # #337: engine: mystmd, against a stand-in for myst that records how it
+    # was called and writes what a build would, or what a failure leaves
+    # (.github/fixtures/myst-stand-in/myst says what each STUB_MODE does).
+    # Each case differs from a working call in one thing, and the record, or
+    # its absence, shows how far the action got: a refused input fails the
+    # first step, before myst is called. The records show the commands, not
+    # what --strict does: on --pdf and --ipynb it does nothing (#364).
+    # The stale outputs one case leaves are what the next is checked
+    # against: the action counts only what this build wrote. A stand-in jb
+    # shows jb1's command is as it was, with the default and an empty
+    # extra-args. On the code before #337, engine is an unexpected input, the
+    # action runs jb build, and the stand-in myst records nothing.
+    name: 'build-lectures: engine mystmd runs myst build with each builder''s flag, checks what it wrote, and refuses what does not apply'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Copy the fixtures
+        run: |
+          cp -r .github/fixtures/mini-mystmd harness-myst
+          cp -r .github/fixtures/mini-lectures/lectures harness-jb
+          mkdir -p "$RUNNER_TEMP/records"
+
+      # Before the stand-ins are on PATH: there is no myst to find.
+      - name: 'no myst on PATH'
+        id: no-myst
+        continue-on-error: true
+        uses: ./build-lectures
+        env:
+          STUB_RECORD: ${{ runner.temp }}/records/no-myst
+        with:
+          engine: mystmd
+          source-dir: harness-myst
+
+      - name: Put the stand-ins for myst and jb on PATH
+        run: echo "$GITHUB_WORKSPACE/.github/fixtures/myst-stand-in" >> "$GITHUB_PATH"
+
+      - name: 'html'
+        id: html
+        continue-on-error: true
+        uses: ./build-lectures
+        env:
+          STUB_RECORD: ${{ runner.temp }}/records/html
+          BASE_URL: /harness-base
+        with:
+          engine: mystmd
+          source-dir: harness-myst
+
+      - name: 'pdflatex'
+        id: pdflatex
+        continue-on-error: true
+        uses: ./build-lectures
+        env:
+          STUB_RECORD: ${{ runner.temp }}/records/pdflatex
+        with:
+          engine: mystmd
+          builder: pdflatex
+          source-dir: harness-myst
+
+      - name: 'jupyter'
+        id: jupyter
+        continue-on-error: true
+        uses: ./build-lectures
+        env:
+          STUB_RECORD: ${{ runner.temp }}/records/jupyter
+        with:
+          engine: mystmd
+          builder: jupyter
+          source-dir: harness-myst
+
+      - name: 'html: no index.html written, with the html case''s still there'
+        id: no-index
+        continue-on-error: true
+        uses: ./build-lectures
+        env:
+          STUB_RECORD: ${{ runner.temp }}/records/no-index
+          STUB_MODE: no-index
+        with:
+          engine: mystmd
+          source-dir: harness-myst
+
+      - name: 'html: a page that failed to render'
+        id: fetch-error
+        continue-on-error: true
+        uses: ./build-lectures
+        env:
+          STUB_RECORD: ${{ runner.temp }}/records/fetch-error
+          STUB_MODE: fetch-error
+        with:
+          engine: mystmd
+          source-dir: harness-myst
+
+      # myst says "Error fetching" for a dead external link too, under
+      # --check-links: only its own content server's pages count.
+      - name: 'html: an external address that failed to load, which passes'
+        id: link-error
+        continue-on-error: true
+        uses: ./build-lectures
+        env:
+          STUB_RECORD: ${{ runner.temp }}/records/link-error
+          STUB_MODE: link-error
+        with:
+          engine: mystmd
+          source-dir: harness-myst
+
+      - name: 'pdflatex: no export to build'
+        id: no-export
+        continue-on-error: true
+        uses: ./build-lectures
+        env:
+          STUB_RECORD: ${{ runner.temp }}/records/no-export
+          STUB_MODE: no-export
+        with:
+          engine: mystmd
+          builder: pdflatex
+          source-dir: harness-myst
+
+      - name: 'jupyter: a listed export not written, with the jupyter case''s still there'
+        id: missing-output
+        continue-on-error: true
+        uses: ./build-lectures
+        env:
+          STUB_RECORD: ${{ runner.temp }}/records/missing-output
+          STUB_MODE: missing-output
+        with:
+          engine: mystmd
+          builder: jupyter
+          source-dir: harness-myst
+
+      - name: 'html: myst build exits 1'
+        id: myst-fails
+        continue-on-error: true
+        uses: ./build-lectures
+        env:
+          STUB_RECORD: ${{ runner.temp }}/records/myst-fails
+          STUB_EXIT: '1'
+        with:
+          engine: mystmd
+          source-dir: harness-myst
+
+      - name: 'jupyter: a myst with no --ipynb'
+        id: no-ipynb
+        continue-on-error: true
+        uses: ./build-lectures
+        env:
+          STUB_RECORD: ${{ runner.temp }}/records/no-ipynb
+          STUB_MODE: no-ipynb
+        with:
+          engine: mystmd
+          builder: jupyter
+          source-dir: harness-myst
+
+      - name: 'refused: another builder'
+        id: dirhtml
+        continue-on-error: true
+        uses: ./build-lectures
+        env:
+          STUB_RECORD: ${{ runner.temp }}/records/dirhtml
+        with:
+          engine: mystmd
+          builder: dirhtml
+          source-dir: harness-myst
+
+      - name: 'refused: html-copy-pdf'
+        id: copy-pdf
+        continue-on-error: true
+        uses: ./build-lectures
+        env:
+          STUB_RECORD: ${{ runner.temp }}/records/copy-pdf
+        with:
+          engine: mystmd
+          source-dir: harness-myst
+          html-copy-pdf: 'true'
+
+      # In another case: the stage step's if: compares without case.
+      - name: 'refused: html-copy-notebooks, as True'
+        id: copy-notebooks
+        continue-on-error: true
+        uses: ./build-lectures
+        env:
+          STUB_RECORD: ${{ runner.temp }}/records/copy-notebooks
+        with:
+          engine: mystmd
+          source-dir: harness-myst
+          html-copy-notebooks: 'True'
+
+      - name: 'refused: an output-dir'
+        id: output-dir
+        continue-on-error: true
+        uses: ./build-lectures
+        env:
+          STUB_RECORD: ${{ runner.temp }}/records/output-dir
+        with:
+          engine: mystmd
+          source-dir: harness-myst
+          output-dir: harness-out
+
+      - name: 'refused: a source-dir with no myst.yml'
+        id: no-myst-yml
+        continue-on-error: true
+        uses: ./build-lectures
+        env:
+          STUB_RECORD: ${{ runner.temp }}/records/no-myst-yml
+        with:
+          engine: mystmd
+          source-dir: harness-jb
+
+      - name: 'refused: jb build''s flags in extra-args'
+        id: jb-flags
+        continue-on-error: true
+        uses: ./build-lectures
+        env:
+          STUB_RECORD: ${{ runner.temp }}/records/jb-flags
+        with:
+          engine: mystmd
+          source-dir: harness-myst
+          extra-args: '-W --keep-going'
+
+      - name: 'refused: engine myst'
+        id: engine-myst
+        continue-on-error: true
+        uses: ./build-lectures
+        env:
+          STUB_RECORD: ${{ runner.temp }}/records/engine-myst
+        with:
+          engine: myst
+          source-dir: harness-myst
+
+      - name: 'refused: engine bogus'
+        id: engine-bogus
+        continue-on-error: true
+        uses: ./build-lectures
+        env:
+          STUB_RECORD: ${{ runner.temp }}/records/engine-bogus
+        with:
+          engine: bogus
+          source-dir: harness-myst
+
+      - name: 'jb1, the default'
+        id: jb1
+        continue-on-error: true
+        uses: ./build-lectures
+        env:
+          STUB_RECORD: ${{ runner.temp }}/records/jb1
+        with:
+          source-dir: harness-jb
+          error-outputs: ignore
+
+      - name: 'jb1: engine and extra-args both empty'
+        id: jb1-empty
+        continue-on-error: true
+        uses: ./build-lectures
+        env:
+          STUB_RECORD: ${{ runner.temp }}/records/jb1-empty
+        with:
+          engine: ''
+          source-dir: harness-jb
+          extra-args: ''
+          error-outputs: ignore
+
+      - name: Assert each case's outcome, and the command each build ran
+        env:
+          RECORDS: ${{ runner.temp }}/records
+          # id|outcome|build-path|error-output-count|what myst or jb was given
+          RESULTS: |-
+            no-myst|${{ steps.no-myst.outcome }}|${{ steps.no-myst.outputs.build-path }}|${{ steps.no-myst.outputs.error-output-count }}|-
+            html|${{ steps.html.outcome }}|${{ steps.html.outputs.build-path }}|${{ steps.html.outputs.error-output-count }}|build --html --execute --strict
+            pdflatex|${{ steps.pdflatex.outcome }}|${{ steps.pdflatex.outputs.build-path }}|${{ steps.pdflatex.outputs.error-output-count }}|build --pdf --execute --strict
+            jupyter|${{ steps.jupyter.outcome }}|${{ steps.jupyter.outputs.build-path }}|${{ steps.jupyter.outputs.error-output-count }}|build --ipynb --execute --strict
+            no-index|${{ steps.no-index.outcome }}|${{ steps.no-index.outputs.build-path }}|${{ steps.no-index.outputs.error-output-count }}|build --html --execute --strict
+            fetch-error|${{ steps.fetch-error.outcome }}|${{ steps.fetch-error.outputs.build-path }}|${{ steps.fetch-error.outputs.error-output-count }}|build --html --execute --strict
+            link-error|${{ steps.link-error.outcome }}|${{ steps.link-error.outputs.build-path }}|${{ steps.link-error.outputs.error-output-count }}|build --html --execute --strict
+            no-export|${{ steps.no-export.outcome }}|${{ steps.no-export.outputs.build-path }}|${{ steps.no-export.outputs.error-output-count }}|build --pdf --execute --strict
+            missing-output|${{ steps.missing-output.outcome }}|${{ steps.missing-output.outputs.build-path }}|${{ steps.missing-output.outputs.error-output-count }}|build --ipynb --execute --strict
+            myst-fails|${{ steps.myst-fails.outcome }}|${{ steps.myst-fails.outputs.build-path }}|${{ steps.myst-fails.outputs.error-output-count }}|build --html --execute --strict
+            no-ipynb|${{ steps.no-ipynb.outcome }}|${{ steps.no-ipynb.outputs.build-path }}|${{ steps.no-ipynb.outputs.error-output-count }}|-
+            dirhtml|${{ steps.dirhtml.outcome }}|${{ steps.dirhtml.outputs.build-path }}|${{ steps.dirhtml.outputs.error-output-count }}|-
+            copy-pdf|${{ steps.copy-pdf.outcome }}|${{ steps.copy-pdf.outputs.build-path }}|${{ steps.copy-pdf.outputs.error-output-count }}|-
+            copy-notebooks|${{ steps.copy-notebooks.outcome }}|${{ steps.copy-notebooks.outputs.build-path }}|${{ steps.copy-notebooks.outputs.error-output-count }}|-
+            output-dir|${{ steps.output-dir.outcome }}|${{ steps.output-dir.outputs.build-path }}|${{ steps.output-dir.outputs.error-output-count }}|-
+            no-myst-yml|${{ steps.no-myst-yml.outcome }}|${{ steps.no-myst-yml.outputs.build-path }}|${{ steps.no-myst-yml.outputs.error-output-count }}|-
+            jb-flags|${{ steps.jb-flags.outcome }}|${{ steps.jb-flags.outputs.build-path }}|${{ steps.jb-flags.outputs.error-output-count }}|-
+            engine-myst|${{ steps.engine-myst.outcome }}|${{ steps.engine-myst.outputs.build-path }}|${{ steps.engine-myst.outputs.error-output-count }}|-
+            engine-bogus|${{ steps.engine-bogus.outcome }}|${{ steps.engine-bogus.outputs.build-path }}|${{ steps.engine-bogus.outputs.error-output-count }}|-
+            jb1|${{ steps.jb1.outcome }}|${{ steps.jb1.outputs.build-path }}|${{ steps.jb1.outputs.error-output-count }}|build harness-jb --path-output . -n -W --keep-going
+            jb1-empty|${{ steps.jb1-empty.outcome }}|${{ steps.jb1-empty.outputs.build-path }}|${{ steps.jb1-empty.outputs.error-output-count }}|build harness-jb --path-output . -n -W --keep-going
+        run: |
+          set -euo pipefail
+          # A case passes, with this build-path, or fails: after the build
+          # when myst was called, and before it when it was not. Each command
+          # substitution in a message ends in || so, under -e, a failing case
+          # is reported rather than ending the script.
+          declare -A WANT=(
+            [html]='success harness-myst/_build/html' [link-error]='success harness-myst/_build/html'
+            [pdflatex]='success harness-myst/_build/exports'
+            [jupyter]='success harness-myst/_build/exports' [jb1]='success ./_build/html' [jb1-empty]='success ./_build/html'
+          )
+          bad=0 n=0
+          while IFS='|' read -r id outcome path count want_args; do
+            n=$((n + 1))
+            record="$RECORDS/$id"
+            problems=()
+            want=${WANT[$id]:-failure}
+            if [ "$outcome" != "${want%% *}" ]; then problems+=("outcome [$outcome], expected [${want%% *}]"); fi
+            if [ "$want" != failure ] && [ "$path" != "${want#* }" ]; then problems+=("build-path [$path], expected [${want#* }]"); fi
+            if [ -n "$count" ]; then problems+=("error-output-count [$count], expected it empty"); fi
+            if [ "$want_args" = - ]; then
+              if [ -e "$record" ]; then problems+=("the build ran, and should have been refused first: $(paste -sd' ' "$record" || true)"); fi
+            elif [ ! -f "$record" ]; then
+              problems+=("no build was recorded: the action never called myst or jb with STUB_RECORD set")
+            else
+              args=$(sed -n 's/^arg=//p' "$record" | paste -sd' ' - || true)
+              cwd=$(sed -n 's/^cwd=//p' "$record" || true)
+              case "$id" in
+                jb1*) want_cwd=$GITHUB_WORKSPACE ;;
+                *) want_cwd=$GITHUB_WORKSPACE/harness-myst ;;
+              esac
+              if [ "$args" != "$want_args" ]; then problems+=("ran with [$args], expected [$want_args]"); fi
+              if [ "$cwd" != "$want_cwd" ]; then problems+=("ran in [$cwd], expected [$want_cwd]"); fi
+              case "$id" in
+                jb1*) ;;
+                *)
+                  grep -qx 'NODE_OPTIONS=.*--dns-result-order=ipv4first' "$record" \
+                    || problems+=("NODE_OPTIONS lacks --dns-result-order=ipv4first: $(grep '^NODE_OPTIONS=' "$record" || echo 'no NODE_OPTIONS line: myst did not make this record')")
+                  ;;
+              esac
+            fi
+            if [ "$id" = html ] && ! grep -qx 'BASE_URL=/harness-base' "$record"; then
+              problems+=("the BASE_URL set on the step did not reach myst: $(grep '^BASE_URL=' "$record" || echo none)")
+            fi
+            if [ "${#problems[@]}" -gt 0 ]; then
+              echo "::error::$id: $(IFS=';'; echo "${problems[*]}")"
+              bad=1
+            else
+              echo "✓ $id: $outcome${want_args:+, $want_args}"
+            fi
+          done <<< "$RESULTS"
+          [ "$n" -eq 21 ] || { echo "::error::expected 21 cases, read $n"; exit 1; }
+          [ "$bad" -eq 0 ]
+          echo "✅ engine mystmd ran each builder's command in source-dir, failed on what it did not write, and refused what does not apply; jb1's command is as it was"
+
+  build-mystmd:
+    # #337: a real mystmd build of the website, in the lean image that
+    # QuantEcon/lectures' dp site builds in, as root, so the two settings the
+    # action makes for a container are exercised: without Node's IPv4-first
+    # order every page fails to render, and without allow_root Jupyter does
+    # not start, which --strict fails. mystmd is upstream's, at the QuantEcon
+    # fork's base version, from npm: one package, a few seconds. The fork's
+    # --ipynb, and --pdf, which fetches a LaTeX template, are tested against
+    # the stand-in in build-engine-inputs. The site template is pinned by
+    # commit and cached, so that myst fetches none. On the code before #337,
+    # engine is an unexpected input and the action runs jb build on a folder
+    # with no _config.yml, which builds no site from myst.yml. It also builds
+    # the preview actions' slug check (#402), and checks each page is where
+    # their comment links it with engine: mystmd.
+    name: 'build-lectures: engine mystmd builds a site in the lean image as root, a cell that raises fails it, and each page is where the preview links it'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read          # pull the container image
+    container:
+      image: ghcr.io/quantecon/quantecon-build:latest
+    env:
+      MYSTMD_VERSION: '1.13.0'
+      # myst-templates/book-theme at main on 2026-11-17, which mystmd 1.13.0
+      # builds. Bump it with MYSTMD_VERSION.
+      BOOK_THEME_SHA: 4c368fe4d6f73889e273b4e85a12dd7136fb50e4
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install mystmd
+        run: |
+          set -euo pipefail
+          npm install -g --no-fund --no-audit "mystmd@$MYSTMD_VERSION"
+          echo "myst: $(command -v myst), $(myst --version)"
+          [ "$(id -u)" -eq 0 ] || { echo "::error::this job runs as $(id -un), not root: it is to show that Jupyter starts as root"; exit 1; }
+
+      - name: Restore the site template
+        id: template
+        uses: actions/cache@v6
+        with:
+          path: book-theme
+          key: mystmd-book-theme-${{ env.BOOK_THEME_SHA }}
+
+      # The image has no unzip: Python's zipfile unpacks it.
+      - name: Download the site template at its pin
+        if: steps.template.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/book-theme.zip" \
+            "https://github.com/myst-templates/book-theme/archive/$BOOK_THEME_SHA.zip"
+          python -m zipfile -e "$RUNNER_TEMP/book-theme.zip" "$RUNNER_TEMP/book-theme"
+          mv "$RUNNER_TEMP/book-theme/book-theme-$BOOK_THEME_SHA" book-theme
+          [ -f book-theme/template.yml ] || { echo "::error::the book-theme archive has no template.yml"; exit 1; }
+
+      # Two copies, each with the template where myst looks for it, and a
+      # cell that raises added to the second.
+      - name: Copy the fixture
+        run: |
+          set -euo pipefail
+          for d in harness-myst harness-myst-broken; do
+            cp -r .github/fixtures/mini-mystmd "$d"
+            mkdir -p "$d/_build/templates/site/myst"
+            cp -r book-theme "$d/_build/templates/site/myst/book-theme"
+          done
+          # shellcheck disable=SC2016  # the backticks are the cell's fence, not a command
+          printf '\n```{code-cell} python3\nassert total == 0, "harness: deliberate build failure"\n```\n' >> harness-myst-broken/lecture1.md
+          grep -q 'assert total == 0' harness-myst-broken/lecture1.md \
+            || { echo "::error::fixture setup failed: the broken copy has no failing cell"; exit 1; }
+
+      - name: Build the site
+        id: build
+        uses: ./build-lectures
+        with:
+          engine: mystmd
+          source-dir: harness-myst
+
+      - name: Assert the site was built, with the executed cell's output
+        env:
+          BUILD_PATH: ${{ steps.build.outputs.build-path }}
+          COUNT: ${{ steps.build.outputs.error-output-count }}
+        run: |
+          set -euo pipefail
+          [ "$BUILD_PATH" = harness-myst/_build/html ] || { echo "::error::build-path: expected [harness-myst/_build/html], got [$BUILD_PATH]"; exit 1; }
+          [ -f harness-myst/_build/html/index.html ] || { echo "::error::no index.html produced"; exit 1; }
+          grep -q "sum of squares: 285" harness-myst/_build/html/lecture1/index.html \
+            || { echo "::error::the executed cell's output is not on harness-myst/_build/html/lecture1/index.html: the cell did not execute, or the page did not render"; exit 1; }
+          [ -z "$COUNT" ] || { echo "::error::error-output-count is [$COUNT]: the error-output check must not run with engine mystmd"; exit 1; }
+          echo "✅ engine mystmd built the site in the lean image as root, with the cell's output on its page"
+
+      # #402: with engine: mystmd the preview actions link a changed lecture
+      # at the slug mystmd gives its page, which scripts/preview-comment.cjs
+      # works out itself. .github/fixtures/mystmd-slugs/ has a page for each
+      # of mystmd's slug rules, and is built here as it is and with
+      # folders: true. On the code before #402 there is no slug to check:
+      # the comment linked every page as <page>.html, which a mystmd build
+      # never writes.
+      - name: Copy the slug check's site, as it is and with folders true
+        run: |
+          set -euo pipefail
+          for d in harness-slugs harness-slugs-folders; do
+            cp -r .github/fixtures/mystmd-slugs "$d"
+            mkdir -p "$d/_build/templates/site/myst"
+            cp -r book-theme "$d/_build/templates/site/myst/book-theme"
+          done
+          sed -i 's/^    folders: false$/    folders: true/' harness-slugs-folders/myst.yml
+          grep -qx '    folders: true' harness-slugs-folders/myst.yml \
+            || { echo "::error::fixture setup failed: harness-slugs-folders/myst.yml does not set folders: true"; exit 1; }
+
+      - name: Build the slug check's site
+        uses: ./build-lectures
+        with:
+          engine: mystmd
+          source-dir: harness-slugs
+
+      - name: Build the slug check's site with folders true
+        uses: ./build-lectures
+        with:
+          engine: mystmd
+          source-dir: harness-slugs-folders
+
+      # Every page of each site goes to toc-select, as the deploy's change
+      # detection hands it the changed files, with the site's myst.yml as
+      # toc-file. Each page it lists must be at its link, <link>/index.html,
+      # with the page's own "Slug check" line on it, so a link to another
+      # page fails too; the first page, which it does not list, must be the
+      # site's index.html; and the build must write no other page.
+      - name: Assert each page is where the preview links it
+        run: |
+          set -euo pipefail
+          bad=0
+          fail() { echo "::error::$*"; bad=1; }
+          # The line a page carries, as its HTML has it: [<file>], & as &amp;.
+          mark() { printf '[%s]' "$1" | sed 's/&/\&amp;/g'; }
+          for site in harness-slugs harness-slugs-folders; do
+            echo "::group::$site"
+            html="$site/_build/html"
+            links="$RUNNER_TEMP/$site.links"
+            find "$site" -name '*.md' -not -path "$site/_build/*" | sort \
+              | ENGINE=mystmd TOC_FILE="$site/myst.yml" LECTURES_DIR=lectures node scripts/preview-comment.cjs toc-select > "$links" \
+              || fail "$site: toc-select failed"
+            while IFS=$'\t' read -r file link; do
+              page="$html/$link/index.html"
+              if [ ! -f "$page" ]; then
+                fail "$site: ${file#"$site"/} is linked at $link/, and the build wrote no $page"
+              elif ! grep -qF -- "$(mark "${file#"$site"/}")" "$page"; then
+                fail "$site: ${file#"$site"/} is linked at $link/, and $page is another page's"
+              else
+                echo "✓ ${file#"$site"/} at $link/"
+              fi
+            done < "$links"
+            grep -qF -- "$(mark intro.md)" "$html/index.html" \
+              || fail "$site: $html/index.html is not intro.md, the toc's first page"
+            written=$(cd "$html" && find . -name index.html | sed -n 's|^\./\(.*\)/index\.html$|\1|p' | sort)
+            linked=$(cut -f2 "$links" | sort)
+            [ "$written" = "$linked" ] \
+              || fail "$site: the build wrote the pages [$(paste -sd' ' <<< "$written")], and the preview links [$(paste -sd' ' <<< "$linked")]"
+            echo "::endgroup::"
+          done
+          [ "$bad" -eq 0 ] || exit 1
+          echo "✅ each page of a mystmd site, under each of mystmd's slug rules, with and without folders, is where the preview links it"
+
+      # Expect an ::error:: annotation from build-lectures in this job's log:
+      # it is the action working.
+      - name: Build the copy with a cell that raises (expected to fail)
+        id: broken
+        continue-on-error: true
+        uses: ./build-lectures
+        with:
+          engine: mystmd
+          source-dir: harness-myst-broken
+
+      - name: Assert the raising cell failed the build
+        env:
+          OUTCOME: ${{ steps.broken.outcome }}
+        run: |
+          set -euo pipefail
+          [ "$OUTCOME" = failure ] || { echo "::error::build-lectures reported [$OUTCOME] for a site with a cell that raises: --strict, the default extra-args on mystmd, must fail the step"; exit 1; }
+          # Attribute the red: myst writes each page's content before --strict
+          # stops the build, with the traceback in it, and no site after.
+          grep -q 'harness: deliberate build failure' harness-myst-broken/_build/site/content/lecture1.json \
+            || { echo "::error::the build failed, but not on the staged cell: harness-myst-broken/_build/site/content/lecture1.json has no 'harness: deliberate build failure'"; ls -la harness-myst-broken/_build harness-myst-broken/_build/site/content || true; exit 1; }
+          [ ! -e harness-myst-broken/_build/html/index.html ] \
+            || { echo "::error::harness-myst-broken/_build/html/index.html exists: --strict should stop the build before the site is written"; exit 1; }
+          echo "✅ a cell that raises failed the mystmd build, under the default --strict"
+
+  # ==========================================================================
+  # setup-environment — container mode, in the real lean image
+  # ==========================================================================
+
+  env-container-update:
+    # #107: container mode ran `conda env update -f <file>` with no target, so
+    # conda took it from the file's own name: and a delta saying anything but
+    # the image's env went to a new envs/<name> that is not on PATH, while the
+    # step printed success and the build failed later on an import. The delta
+    # here deliberately says `name: wrong-name`; it must land in the env whose
+    # python is on PATH, create nothing else, and leave the image's own
+    # packages in place (no --prune).
+    #
+    # The package is a pip one, pinned, tiny and pure-Python, so the only conda
+    # work is a no-op solve for pip itself. It is checked absent from the image
+    # before the action runs, so a pass cannot come from the image alone.
+    name: 'setup-environment: container-mode delta lands in the env on PATH'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read          # pull the container image
+    container:
+      image: ghcr.io/quantecon/quantecon-build:latest
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+      options: --user root
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Write a delta file whose name is not the active environment
+        run: |
+          if python -c 'import cowsay' 2>/dev/null; then
+            echo "::error::cowsay is already importable in the image, so this job cannot tell whether the delta was applied. Pick a package the image does not ship."
+            exit 1
+          fi
+          mkdir -p harness
+          printf '%s\n' \
+            'name: wrong-name' \
+            'dependencies:' \
+            '  - pip' \
+            '  - pip:' \
+            '    - cowsay==6.1' > harness/environment-update.yml
+          cat harness/environment-update.yml
+
+      # Expect a ::warning:: that the file's name: disagrees with the active
+      # env — that is the action reporting the mismatch it now ignores.
+      - name: Setup environment (container mode, with the delta)
+        id: setup
+        uses: ./setup-environment
+        with:
+          environment-update: 'harness/environment-update.yml'
+
+      - name: Assert the delta landed in the environment on PATH
+        env:
+          CONTAINER_MODE: ${{ steps.setup.outputs.container-mode }}
+        run: |
+          [ "$CONTAINER_MODE" = "true" ] || { echo "::error::container-mode: expected [true] inside the quantecon-build image, got [$CONTAINER_MODE]"; exit 1; }
+          PREFIX=$(python -c 'import sys; print(sys.prefix)')
+          python -c 'import cowsay' \
+            || { echo "::error::cowsay is not importable by the python on PATH ($PREFIX): the delta went to some other environment"; exit 1; }
+          BASE=$(conda info --base)
+          [ ! -e "$BASE/envs/wrong-name" ] \
+            || { echo "::error::$BASE/envs/wrong-name exists: the update followed the delta file's name: key (the #107 defect)"; exit 1; }
+          python -c 'import jupyter_book, numpy' \
+            || { echo "::error::the image's own packages are gone from $PREFIX after the update: was it run with --prune?"; exit 1; }
+          echo "✅ the delta landed in $PREFIX, the environment on PATH, and the image's packages survived"
+
+  # ==========================================================================
+  # build-jupyter-cache — smoke + round-trip into restore-jupyter-cache.
+  # Its internal setup-environment/build-lectures calls run @v0 (see header).
+  # ==========================================================================
+
+  bjc-smoke:
+    name: 'build-jupyter-cache: html build of the fixture, caches saved'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Ordered after env-seed so the internal setup-environment@v0 can reuse the
+    # conda cache while @v0 and ./setup-environment share a key format. When
+    # they differ, as between a key change (#205) and the release that carries
+    # it, @v0 misses env-seed's cache and solves fresh: slower, still correct.
+    needs: env-seed
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Recreate salted fixture
+        run: |
+          cp -r .github/fixtures/mini-lectures harness
+          printf '\n# harness-salt: %s-book\n' "$SALT" >> harness/environment.yml
+          printf '%% harness salt: %s-book\n' "$SALT" > harness/lectures/salt.md
+
+      - name: Build and cache
+        id: bjc
+        uses: ./build-jupyter-cache
+        with:
+          builders: 'html'
+          environment: 'harness/environment.yml'
+          source-dir: 'harness/lectures'
+          create-issue-on-failure: 'false'
+          upload-artifact: 'false'
+
+      - name: Assert outputs and build artifacts
+        env:
+          BUILD_SUCCESS: ${{ steps.bjc.outputs.build-success }}
+          CACHE_SAVED: ${{ steps.bjc.outputs.cache-saved }}
+          CACHE_KEY: ${{ steps.bjc.outputs.cache-key }}
+          HTML_STATUS: ${{ steps.bjc.outputs.html-status }}
+          JUPYTER_STATUS: ${{ steps.bjc.outputs.jupyter-status }}
+          PDFLATEX_STATUS: ${{ steps.bjc.outputs.pdflatex-status }}
+          EXPECTED_KEY: build-${{ hashFiles('harness/environment.yml') }}--${{ github.run_id }}
+        run: |
+          [ "$BUILD_SUCCESS" = "true" ] || { echo "::error::build-success: expected [true], got [$BUILD_SUCCESS]"; exit 1; }
+          [ "$CACHE_SAVED" = "true" ] || { echo "::error::cache-saved: expected [true], got [$CACHE_SAVED]"; exit 1; }
+          [ "$CACHE_KEY" = "$EXPECTED_KEY" ] || { echo "::error::cache-key: expected [$EXPECTED_KEY], got [$CACHE_KEY]"; exit 1; }
+          [ "$HTML_STATUS" = "success" ] || { echo "::error::html-status: expected [success], got [$HTML_STATUS]"; exit 1; }
+          [ "$JUPYTER_STATUS" = "skipped" ] || { echo "::error::jupyter-status: expected [skipped], got [$JUPYTER_STATUS]"; exit 1; }
+          [ "$PDFLATEX_STATUS" = "skipped" ] || { echo "::error::pdflatex-status: expected [skipped], got [$PDFLATEX_STATUS]"; exit 1; }
+          [ -f _build/html/index.html ] || { echo "::error::no _build/html/index.html produced"; exit 1; }
+          [ -f _build/.jupyter_cache/global.db ] || { echo "::error::execution cache not populated by the build"; exit 1; }
+          echo "✅ build-jupyter-cache built the fixture and saved both caches"
+
+  bjc-fail-guard:
+    # The negative half of build-jupyter-cache's contract, and the counterpart to
+    # build-fail-guard one level up. #83's core defect was that this whole path —
+    # everything after a build fails — was exercised only when something else was
+    # already broken, so three independent bugs accumulated on it unnoticed.
+    #
+    # Scope, stated honestly: this asserts the failure-path CONTRACT (the step
+    # fails, the per-builder statuses are right, and no cache is saved over a
+    # broken build). It does NOT exercise the issue-filing path — that needs
+    # `issues: write` and would file real issues in this repo on every PR run,
+    # so it belongs to the canary (QuantEcon/test-actions-lecture-intro), which
+    # runs in container mode against @v0 and has a tracker that can absorb them.
+    # bjc-alert below runs the alert's own script against a stand-in API.
+    name: 'build-jupyter-cache: a failing build fails the step, no cache saved'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: env-seed
+    steps:
+      - uses: actions/checkout@v7
+
+      # Same staged failure as build-fail-guard: derive the broken page from the
+      # good one so only the raised AssertionError differs.
+      - name: Recreate salted fixture with a deliberately broken page
+        run: |
+          cp -r .github/fixtures/mini-lectures harness
+          printf '\n# harness-salt: %s-book\n' "$SALT" >> harness/environment.yml
+          printf '%% harness salt: %s-book\n' "$SALT" > harness/lectures/salt.md
+          sed -e 's/^# An Executed Lecture$/# A Deliberately Broken Lecture/' \
+              -e 's/^assert total == 285$/assert total == 0, "harness: deliberate build failure"/' \
+              harness/lectures/lecture1.md > harness/lectures/broken.md
+          printf '  - file: broken\n' >> harness/lectures/_toc.yml
+          grep -q 'assert total == 0' harness/lectures/broken.md \
+            || { echo "::error::fixture setup failed — broken.md has no failing cell"; exit 1; }
+
+      # create-issue-on-failure is false on purpose — see the note above.
+      # upload-artifact is on, so the last two steps can check what the
+      # build-cache artifact holds.
+      - name: Build and cache (expected to fail)
+        id: bjc
+        continue-on-error: true
+        uses: ./build-jupyter-cache
+        with:
+          builders: 'html'
+          environment: 'harness/environment.yml'
+          source-dir: 'harness/lectures'
+          create-issue-on-failure: 'false'
+          upload-artifact: 'true'
+          artifact-retention-days: '1'
+
+      - name: Assert the failure propagated and nothing was cached
+        env:
+          OUTCOME: ${{ steps.bjc.outcome }}
+          BUILD_SUCCESS: ${{ steps.bjc.outputs.build-success }}
+          CACHE_SAVED: ${{ steps.bjc.outputs.cache-saved }}
+          HTML_STATUS: ${{ steps.bjc.outputs.html-status }}
+        run: |
+          [ "$OUTCOME" = "failure" ] || { echo "::error::build-jupyter-cache reported [$OUTCOME] for a build whose execution raised — a failing cache build must fail the step"; exit 1; }
+          [ "$BUILD_SUCCESS" = "false" ] || { echo "::error::build-success: expected [false], got [$BUILD_SUCCESS]"; exit 1; }
+          [ "$HTML_STATUS" = "failure" ] || { echo "::error::html-status: expected [failure], got [$HTML_STATUS]"; exit 1; }
+          # The point of preserving the old cache: a broken build must never
+          # overwrite the last good one.
+          [ "$CACHE_SAVED" = "false" ] || { echo "::error::cache-saved: expected [false] — a failed build must not overwrite the good cache, got [$CACHE_SAVED]"; exit 1; }
+          echo "✅ a failing cache build fails the step and saves no cache"
+
+      # #243, as in build-fail-guard. This checks the build-cache artifact, which
+      # build-jupyter-cache uploads itself. The execution-reports-html artifact
+      # here comes from build-lectures@v0, so build-fail-guard checks that one
+      # against ./build-lectures instead. A download that misses is tried
+      # again after 15 s and 60 s, as in build-fail-guard (#359).
+      - name: Download the build-cache artifact
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: build-cache-${{ github.run_id }}
+          path: ${{ runner.temp }}/build-cache
+
+      - name: Wait 15 s, if the download missed
+        if: steps.download.outcome == 'failure'
+        run: sleep 15
+
+      - name: Download the build-cache artifact, second attempt
+        id: download-2
+        if: steps.download.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: build-cache-${{ github.run_id }}
+          path: ${{ runner.temp }}/build-cache
+
+      - name: Wait 60 s, if it missed again
+        if: steps.download-2.outcome == 'failure'
+        run: sleep 60
+
+      - name: Download the build-cache artifact, third attempt
+        id: download-3
+        if: steps.download-2.outcome == 'failure'
+        uses: actions/download-artifact@v8
+        with:
+          name: build-cache-${{ github.run_id }}
+          path: ${{ runner.temp }}/build-cache
+
+      - name: Assert the build-cache artifact holds the whole _build tree
+        run: |
+          DIR="$RUNNER_TEMP/build-cache"
+          [ -f "$DIR/html/reports/broken.err.log" ] \
+            || { echo "::error::the build-cache artifact has no html/reports/broken.err.log"; find "$DIR" -maxdepth 2 | sort; exit 1; }
+          # .jupyter_cache and .doctrees are hidden, which upload-artifact leaves
+          # out unless include-hidden-files is set.
+          for hidden in .jupyter_cache/global.db .doctrees/environment.pickle; do
+            [ -f "$DIR/$hidden" ] \
+              || { echo "::error::the build-cache artifact has no $hidden: upload-artifact describes it as the whole _build directory (#243)"; find "$DIR" -maxdepth 2 | sort; exit 1; }
+          done
+          echo "✅ the build-cache artifact holds the reports, the execution cache and the doctrees"
+
+  bjc-abort-guard:
+    # #123: the failure path is only reachable when something else is already
+    # broken, so bugs accumulate on it unseen — the same structural problem as
+    # #83. bjc-fail-guard above covers a failure *during* the builds. This one
+    # covers a failure *before* them, which used to leave `all-passed` as ''
+    # rather than 'false' and silently skipped every downstream guard: the
+    # alert, the postcondition assert, and the fail step.
+    #
+    # Scope, stated honestly: like bjc-fail-guard this cannot assert that an
+    # issue was actually FILED — that needs `issues: write` and would open real
+    # issues in this repo on every PR run, so it stays with the canary. What it
+    # does assert is the value all three guards read. `build-success` is 'false'
+    # here only because the resolve step exists; before it, this job's central
+    # assertion failed against an empty string, which is exactly the bug.
+    name: 'build-jupyter-cache: an abort before the builds still reports failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      # Aborts in `Check inputs and parse builders` — this repo's own code, no
+      # conda, seconds. The composite never reaches setup-environment.
+      - name: Abort before setup (invalid builders input)
+        id: pre
+        continue-on-error: true
+        uses: ./build-jupyter-cache
+        with:
+          builders: 'nonsense'
+          create-issue-on-failure: 'false'
+          upload-artifact: 'false'
+
+      - name: Assert a pre-setup abort reports failure, not an empty status
+        env:
+          OUTCOME: ${{ steps.pre.outcome }}
+          BUILD_SUCCESS: ${{ steps.pre.outputs.build-success }}
+          CACHE_SAVED: ${{ steps.pre.outputs.cache-saved }}
+          HTML_STATUS: ${{ steps.pre.outputs.html-status }}
+          ISSUE_URL: ${{ steps.pre.outputs.failure-issue-url }}
+        run: |
+          [ "$OUTCOME" = "failure" ] || { echo "::error::outcome: expected [failure] for an invalid builders input, got [$OUTCOME]"; exit 1; }
+          # The #123 assertion. An empty value here is what made every guard skip.
+          [ "$BUILD_SUCCESS" = "false" ] || { echo "::error::build-success: expected [false], got [$BUILD_SUCCESS] — an abort before the builds must resolve to false, never to '' (#123)"; exit 1; }
+          [ "$CACHE_SAVED" = "false" ] || { echo "::error::cache-saved: expected [false], got [$CACHE_SAVED]"; exit 1; }
+          # verify-builds never ran, so there is no per-builder verdict to give.
+          # Empty is the honest answer; inventing 'skipped' would claim the
+          # builder was considered and passed over.
+          [ -z "$HTML_STATUS" ] || { echo "::error::html-status: expected empty (no builder was ever evaluated), got [$HTML_STATUS]"; exit 1; }
+          [ -z "$ISSUE_URL" ] || { echo "::error::failure-issue-url: expected empty with create-issue-on-failure=false, got [$ISSUE_URL]"; exit 1; }
+          echo "✅ a pre-setup abort resolves to build-success=false"
+
+      # The variant #123 actually reported: setup-environment itself fails.
+      #
+      # A missing environment file rather than an unsolvable one, deliberately.
+      # setup-environment validates the file's existence before it touches
+      # conda, so this aborts in seconds and — the part that matters — no conda
+      # cache is restored or saved. An unsolvable environment.yml would be a
+      # closer analogue of the likeliest real trigger (#28), but it would spend
+      # minutes in the solver and leave a junk conda cache entry per run. Do not
+      # "improve" it into one: the assertions below are about where the abort
+      # leaves `all-passed`, not about why conda failed.
+      - name: Abort during setup (environment file does not exist)
+        id: setup
+        continue-on-error: true
+        uses: ./build-jupyter-cache
+        with:
+          builders: 'html'
+          environment: 'harness/no-such-environment.yml'
+          source-dir: 'harness/lectures'
+          create-issue-on-failure: 'false'
+          upload-artifact: 'false'
+
+      - name: Assert a setup failure reports failure, not an empty status
+        env:
+          OUTCOME: ${{ steps.setup.outcome }}
+          BUILD_SUCCESS: ${{ steps.setup.outputs.build-success }}
+          CACHE_SAVED: ${{ steps.setup.outputs.cache-saved }}
+          HTML_STATUS: ${{ steps.setup.outputs.html-status }}
+        run: |
+          [ "$OUTCOME" = "failure" ] || { echo "::error::outcome: expected [failure] when setup-environment fails, got [$OUTCOME]"; exit 1; }
+          [ "$BUILD_SUCCESS" = "false" ] || { echo "::error::build-success: expected [false], got [$BUILD_SUCCESS] — a setup failure must resolve to false, never to '' (#123)"; exit 1; }
+          [ "$CACHE_SAVED" = "false" ] || { echo "::error::cache-saved: expected [false], got [$CACHE_SAVED]"; exit 1; }
+          [ -z "$HTML_STATUS" ] || { echo "::error::html-status: expected empty (the build never started), got [$HTML_STATUS]"; exit 1; }
+          echo "✅ a setup-environment failure resolves to build-success=false"
+
+  bjc-builders-parse:
+    # #107: `builders` used to be matched by substring, so 'html,pdf' passed
+    # validation and built html alone without a word, and 'nojupyter' switched
+    # the jupyter build ON. bjc-abort-guard's 'nonsense' cannot catch either:
+    # it contains no valid name at all, so the old code rejected it too.
+    #
+    # Asserting "aborted before setup" needs a run in which setup would NOT
+    # have failed, or the old code's setup-phase abort (no environment.yml
+    # here) would pass the same assertions. So the runner is made a
+    # container-mode host, the same marker file docs/dev/GPU-AMI-SETUP.md puts on a
+    # GPU AMI: the internal setup-environment@v0 then skips conda entirely, and
+    # every build the parser enables fails in seconds on the missing
+    # source-dir. The per-builder statuses therefore record exactly which
+    # builders were parsed: 'failure' = requested and attempted, 'skipped' =
+    # left out, empty = the parse aborted before anything ran. The two control
+    # cases come first; they prove the setup above is really a no-op, so the
+    # empty statuses of the rejected inputs cannot be a setup failure instead.
+    # #97: an invalid nitpick is refused in the same step, before setup, on
+    # the same terms. build-lectures@v0 would refuse it too, but in each
+    # build, after setup.
+    name: 'build-jupyter-cache: builders is parsed by exact token, and an invalid nitpick is refused before setup'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Mark the runner as a container-mode host
+        run: |
+          printf 'quantecon-container\nimage=harness-container-mode-host\n' | sudo tee /etc/quantecon-container
+
+      - name: 'Control: three comma-separated builders'
+        id: all
+        continue-on-error: true
+        uses: ./build-jupyter-cache
+        with:
+          builders: 'jupyter,pdflatex,html'
+          source-dir: 'harness/no-such-lectures'
+          create-issue-on-failure: 'false'
+          upload-artifact: 'false'
+          upload-failure-reports: 'false'
+
+      - name: Assert all three builders were attempted
+        env:
+          JUPYTER_STATUS: ${{ steps.all.outputs.jupyter-status }}
+          PDFLATEX_STATUS: ${{ steps.all.outputs.pdflatex-status }}
+          HTML_STATUS: ${{ steps.all.outputs.html-status }}
+        run: |
+          [ "$JUPYTER_STATUS/$PDFLATEX_STATUS/$HTML_STATUS" = "failure/failure/failure" ] \
+            || { echo "::error::expected every builder attempted (failure/failure/failure against a missing source-dir), got jupyter/pdflatex/html = [$JUPYTER_STATUS/$PDFLATEX_STATUS/$HTML_STATUS]. All empty means the builds never started: the container-mode host marker no longer makes setup a no-op, and the rejection cases below prove nothing until it does."; exit 1; }
+          echo "✅ 'jupyter,pdflatex,html' enabled all three builders"
+
+      # A YAML block value: newline, trailing comma and indentation all separate.
+      - name: 'Control: a block value with a trailing comma'
+        id: block
+        continue-on-error: true
+        uses: ./build-jupyter-cache
+        with:
+          builders: |
+            html,
+            pdflatex
+          source-dir: 'harness/no-such-lectures'
+          create-issue-on-failure: 'false'
+          upload-artifact: 'false'
+          upload-failure-reports: 'false'
+
+      - name: Assert exactly html and pdflatex were attempted
+        env:
+          JUPYTER_STATUS: ${{ steps.block.outputs.jupyter-status }}
+          PDFLATEX_STATUS: ${{ steps.block.outputs.pdflatex-status }}
+          HTML_STATUS: ${{ steps.block.outputs.html-status }}
+        run: |
+          [ "$JUPYTER_STATUS/$PDFLATEX_STATUS/$HTML_STATUS" = "skipped/failure/failure" ] \
+            || { echo "::error::expected jupyter/pdflatex/html = [skipped/failure/failure] for a two-line block value, got [$JUPYTER_STATUS/$PDFLATEX_STATUS/$HTML_STATUS]"; exit 1; }
+          echo "✅ a multi-line builders value parsed to html + pdflatex"
+
+      # Expect "Unknown builder" ::error:: annotations from these two in this
+      # job's log — they are the parser working correctly.
+      - name: Reject a partly unknown list ('html,pdf')
+        id: partial
+        continue-on-error: true
+        uses: ./build-jupyter-cache
+        with:
+          builders: 'html,pdf'
+          source-dir: 'harness/no-such-lectures'
+          create-issue-on-failure: 'false'
+          upload-artifact: 'false'
+          upload-failure-reports: 'false'
+
+      - name: Reject a name that merely contains a builder ('nojupyter')
+        id: substring
+        continue-on-error: true
+        uses: ./build-jupyter-cache
+        with:
+          builders: 'nojupyter'
+          source-dir: 'harness/no-such-lectures'
+          create-issue-on-failure: 'false'
+          upload-artifact: 'false'
+          upload-failure-reports: 'false'
+
+      - name: Reject an invalid nitpick ('yes')
+        id: nitpick
+        continue-on-error: true
+        uses: ./build-jupyter-cache
+        with:
+          builders: 'html'
+          nitpick: 'yes'
+          source-dir: 'harness/no-such-lectures'
+          create-issue-on-failure: 'false'
+          upload-artifact: 'false'
+          upload-failure-reports: 'false'
+
+      # Same assertions as bjc-abort-guard's pre-setup abort, applied to each.
+      - name: Assert each aborted before setup, with no builder run
+        env:
+          PARTIAL_OUTCOME: ${{ steps.partial.outcome }}
+          PARTIAL_SUCCESS: ${{ steps.partial.outputs.build-success }}
+          PARTIAL_STATUSES: ${{ steps.partial.outputs.jupyter-status }}/${{ steps.partial.outputs.pdflatex-status }}/${{ steps.partial.outputs.html-status }}
+          SUBSTRING_OUTCOME: ${{ steps.substring.outcome }}
+          SUBSTRING_SUCCESS: ${{ steps.substring.outputs.build-success }}
+          SUBSTRING_STATUSES: ${{ steps.substring.outputs.jupyter-status }}/${{ steps.substring.outputs.pdflatex-status }}/${{ steps.substring.outputs.html-status }}
+          NITPICK_OUTCOME: ${{ steps.nitpick.outcome }}
+          NITPICK_SUCCESS: ${{ steps.nitpick.outputs.build-success }}
+          NITPICK_STATUSES: ${{ steps.nitpick.outputs.jupyter-status }}/${{ steps.nitpick.outputs.pdflatex-status }}/${{ steps.nitpick.outputs.html-status }}
+        run: |
+          fail=0
+          check() {  # label outcome build-success statuses
+            if [ "$2" != "failure" ] || [ "$3" != "false" ] || [ "$4" != "//" ]; then
+              echo "::error::$1: expected outcome=failure, build-success=false and no builder run (jupyter/pdflatex/html empty), got outcome=[$2] build-success=[$3] statuses=[$4]. A non-empty status means the action accepted the input and built something."
+              fail=1
+            else
+              echo "✅ $1 was rejected before setup"
+            fi
+          }
+          check "builders 'html,pdf'" "$PARTIAL_OUTCOME" "$PARTIAL_SUCCESS" "$PARTIAL_STATUSES"
+          check "builders 'nojupyter'" "$SUBSTRING_OUTCOME" "$SUBSTRING_SUCCESS" "$SUBSTRING_STATUSES"
+          check "nitpick 'yes'" "$NITPICK_OUTCOME" "$NITPICK_SUCCESS" "$NITPICK_STATUSES"
+          exit "$fail"
+
+  bjc-alert:
+    # #229 and #238: what the failure alert files, and where. The jobs above
+    # run with create-issue-on-failure: 'false', since filing needs
+    # issues: write and would open real issues here on every run. This job
+    # reads the alert step and the step that verifies it from
+    # build-jupyter-cache/action.yml and runs them on their own, with no
+    # token: the github-script body against a stand-in for the GitHub API,
+    # called as actions/github-script calls it, as preview-comment does, and
+    # the verification step as bash. It asserts that the issue gives each
+    # failed builder's command with --path-output . and the given source-dir,
+    # so a local repro builds where the action did, and with the flags each
+    # build was given, -n for nitpick and extra-args (#97), and that each
+    # build is given the two inputs the alert reads; that it says the
+    # jupyter command exits 0 on warnings when the jupyter build failed
+    # under -W and --keep-going, and only then, reading the two flags as
+    # build-lectures' own loop does, which it runs on each case (#311);
+    # that a later failure comments on the open issue that carries the first
+    # label, and never on a pull request that carries it; and that the
+    # verification step fails on a pull request's URL. test.cjs lists the
+    # cases.
+    name: 'build-jupyter-cache: the failure alert lands on an issue, never a pull request, and its commands build where the action does'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # The Node that actions/github-script@v9 runs on.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      # PyYAML, at the pin in scripts/requirements.txt, as the gate installs it.
+      # The verification step is found by its name, since it has no id, and
+      # the builds by the action they run. The flags they are given, and both
+      # actions' defaults for them, are what the alert's commands assume (#97).
+      - name: Read the alert's steps
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check --quiet -r scripts/requirements.txt
+          "$RUNNER_TEMP/venv/bin/python" - build-jupyter-cache build-lectures > "$RUNNER_TEMP/alert-steps.json" <<'PY'
+          import json, os, sys, yaml
+          d, bl = sys.argv[1:3]
+          with open(os.path.join(d, 'action.yml')) as f:
+              action = yaml.safe_load(f)
+          with open(os.path.join(bl, 'action.yml')) as f:
+              lectures = yaml.safe_load(f)
+          steps = action['runs']['steps']
+          alert = next(s for s in steps if s.get('id') == 'create-failure-issue')
+          verify = next(s for s in steps if s.get('name') == 'Verify the failure alert was filed')
+          builds = [s for s in steps if s.get('uses', '').startswith('quantecon/actions/build-lectures@')]
+          flags = ('nitpick', 'extra-args')
+          build = next(s for s in lectures['runs']['steps'] if s.get('id') == 'build')
+          json.dump({
+              'dir': os.path.abspath(d),
+              'output': action['outputs']['failure-issue-url']['value'],
+              'alert': {'if': alert['if'], 'uses': alert['uses'], 'env': alert['env'], 'with': alert['with']},
+              'verify': {'if': verify['if'], 'shell': verify['shell'], 'env': verify['env'], 'run': verify['run']},
+              'flags': {
+                  'builds': {s['with']['builder']: {k: s['with'].get(k) for k in flags} for s in builds},
+                  'defaults': {k: action['inputs'].get(k, {}).get('default') for k in flags},
+                  'build-lectures': {k: lectures['inputs'].get(k, {}).get('default') for k in flags},
+              },
+              'guard': build['run'],
+          }, sys.stdout)
+          PY
+
+      - name: Run them against a stand-in GitHub API
+        run: node .github/fixtures/bjc-alert/test.cjs "$RUNNER_TEMP/alert-steps.json"
+
+  bjc-restore-build:
+    name: 'round-trip: restore-jupyter-cache reads build-jupyter-cache (build)'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: bjc-smoke
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Recreate salted fixture
+        run: |
+          cp -r .github/fixtures/mini-lectures harness
+          printf '\n# harness-salt: %s-book\n' "$SALT" >> harness/environment.yml
+          printf '%% harness salt: %s-book\n' "$SALT" > harness/lectures/salt.md
+
+      # The real consumer flow: cache.yml populates on main, ci.yml restores
+      # in a PR. fail-on-miss guards the whole chain.
+      - name: Restore build cache
+        id: restore
+        uses: ./restore-jupyter-cache
+        with:
+          cache-type: 'build'
+          environment: 'harness/environment.yml'
+          fail-on-miss: 'true'
+
+      # The restore removes the cache build's html (#160), so the executed
+      # output is checked where it stays: the notebook myst-nb wrote.
+      - name: Assert the build round-tripped, less its html
+        env:
+          CACHE_KEY: ${{ steps.restore.outputs.cache-key }}
+          EXPECTED_KEY: build-${{ hashFiles('harness/environment.yml') }}--${{ github.run_id }}
+        run: |
+          [ "$CACHE_KEY" = "$EXPECTED_KEY" ] || { echo "::error::cache-key: expected [$EXPECTED_KEY], got [$CACHE_KEY]"; exit 1; }
+          [ ! -e _build/html ] || { echo "::error::_build/html survived the build restore (#160)"; exit 1; }
+          [ -f _build/.jupyter_cache/global.db ] || { echo "::error::restored cache is missing the execution cache"; exit 1; }
+          grep -q "sum of squares: 285" _build/jupyter_execute/lecture1.ipynb || { echo "::error::executed cell output missing from the restored _build/jupyter_execute/lecture1.ipynb"; exit 1; }
+          echo "✅ full build cache round-trip: build-jupyter-cache → restore-jupyter-cache, with the restored html removed"
+
+  bjc-restore-exec:
+    name: 'round-trip: restore-jupyter-cache reads build-jupyter-cache (execution)'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: bjc-smoke
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Recreate salted fixture
+        run: |
+          cp -r .github/fixtures/mini-lectures harness
+          printf '\n# harness-salt: %s-book\n' "$SALT" >> harness/environment.yml
+          printf '%% harness salt: %s-book\n' "$SALT" > harness/lectures/salt.md
+
+      # The key build-jupyter-cache saved under, and the one this restore
+      # looks up, both hash the environment (#270): the same file is given to
+      # both, as cache.yml and ci.yml give it.
+      - name: Restore execution cache
+        id: restore
+        uses: ./restore-jupyter-cache
+        with:
+          cache-type: 'execution'
+          environment: 'harness/environment.yml'
+          source-dir: 'harness/lectures'
+          fail-on-miss: 'true'
+
+      - name: Assert only the execution cache round-tripped
+        env:
+          CACHE_KEY: ${{ steps.restore.outputs.cache-key }}
+          EXPECTED_KEY: jupyter-cache-${{ hashFiles('harness/environment.yml') }}--${{ hashFiles('harness/lectures/**/*.md') }}-${{ github.run_id }}
+        run: |
+          [ "$CACHE_KEY" = "$EXPECTED_KEY" ] || { echo "::error::cache-key: expected [$EXPECTED_KEY], got [$CACHE_KEY]"; exit 1; }
+          [ -f _build/.jupyter_cache/global.db ] || { echo "::error::restored execution cache is missing global.db"; exit 1; }
+          [ ! -d _build/html ] || { echo "::error::_build/html present — the build cache leaked into an execution-type restore"; exit 1; }
+          echo "✅ execution cache round-trip: build-jupyter-cache → restore-jupyter-cache"
+
+  # ==========================================================================
+  # This file's certificate, which its caller carries to harness-summary
+  # ==========================================================================
+
+  # A caller reports success when jobs in the workflow it calls were skipped:
+  # in run 50152244201 four of the five `Container images / …` jobs were
+  # skipped, and harness-summary logged `container-images: success`. So this
+  # job needs every other job in this file, and fails unless each succeeded,
+  # which fails its caller. A job added to this file goes in its needs:.
+  certify:
+    name: 'certify: every job in this file succeeded'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: always()
+    needs:
+      - unit-build-seed
+      - unit-build-restore
+      - unit-build-restore-save
+      - unit-build-miss-guard
+      - unit-exec-seed
+      - unit-exec-restore
+      - unit-exec-restore-save
+      - unit-exec-env-miss
+      - unit-custom-seed
+      - unit-custom-restore
+      - unit-line-break
+      - unit-input-values
+      - env-seed
+      - env-hit-build
+      - env-version-bump
+      - env-file-edit
+      - env-pinned-seed
+      - env-pinned-hit
+      - env-pinned-edit
+      - build-fail-guard
+      - build-display-error-guard
+      - build-cache-error-guard
+      - build-jupyter-warning-guard
+      - build-nitpick
+      - build-html-copy
+      - build-engine-inputs
+      - build-mystmd
+      - env-container-update
+      - bjc-smoke
+      - bjc-fail-guard
+      - bjc-abort-guard
+      - bjc-builders-parse
+      - bjc-alert
+      - bjc-restore-build
+      - bjc-restore-exec
+    steps:
+      - name: Certify this file's jobs
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$RESULTS"
+          COUNT=$(jq 'length' <<< "$RESULTS")
+          [ "$COUNT" -gt 0 ] \
+            || { echo "::error::no jobs in needs — this check would certify nothing"; exit 1; }
+          FAILED=$(jq -r '[to_entries[] | select(.value.result != "success") | "\(.key) (\(.value.result))"] | join(", ")' <<< "$RESULTS")
+          [ -z "$FAILED" ] \
+            || { echo "::error::these jobs did not succeed: $FAILED"; exit 1; }
+          echo "✅ all $COUNT jobs in this file succeeded"

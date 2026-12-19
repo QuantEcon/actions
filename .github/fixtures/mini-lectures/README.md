@@ -1,7 +1,8 @@
 # mini-lectures fixture
 
 A deliberately tiny lecture repository consumed by the action-level PR harness
-([`.github/workflows/test-actions.yml`](../../workflows/test-actions.yml), issue #100).
+([`.github/workflows/test-actions.yml`](../../workflows/test-actions.yml) and the
+`test-actions-*.yml` files it calls, issue #100).
 
 Both this and `containers/quantecon/tests/minimal-jupyter-book` execute real
 code cells, but they test different things and should stay separate:

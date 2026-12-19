@@ -10,7 +10,7 @@ Test assets are currently spread across the repo, each next to what it tests. Th
 
 | Location | What | Committed? |
 |---|---|---|
-| `.github/workflows/test-actions.yml` | The PR harness — a relevance `gate`, a job or more for every action and for the templates' hand-offs, all via `uses: ./` local paths, and a `harness-summary` certification job (#100 stage 1) | yes |
+| `.github/workflows/test-actions.yml` and the `test-actions-*.yml` it calls | The PR harness — a relevance `gate`, a job or more for every action and for the templates' hand-offs, all via `uses: ./` local paths, in a file per area, each ending with a `certify` job, and a `harness-summary` certification job (#100 stage 1, #415) | yes |
 | `.github/fixtures/` | Fixtures for the harness: `mini-lectures/`, a two-page book with a real executed code cell, so builds populate a genuine `_build/.jupyter_cache`; `access-gate/`, a stand-in for a Cloudflare Access gate; `preview-comment/`, the preview comments' expected bodies and an API stand-in | yes |
 | `containers/quantecon/tests/` | Container smoke tests and their minimal book | yes |
 | `tests/local/` | Throwaway clones of real lecture repos, for manual testing | **no** — git-ignored |
@@ -33,4 +33,4 @@ Put local clones **here** rather than at the repo root. A root-level `test-lectu
 
 Fixtures that a workflow consumes should stay next to that workflow (`.github/fixtures/`, `containers/*/tests/`). Use `tests/` for tooling that spans more than one of them — a shared harness runner, cross-action integration scripts, or fixture-generation tooling.
 
-The harness no longer uses `paths:` filters, so moving a fixture will not silently stop it triggering. Relevance is decided by the `gate` job's `IGNORED` list, which is an **ignore** list: anything it does not recognise runs the whole harness. The gate also self-tests, deriving the must-always-run set from the `uses: ./<action>` lines in the workflow itself, so it fails closed if `IGNORED` ever grows to swallow a real action path.
+The harness no longer uses `paths:` filters, so moving a fixture will not silently stop it triggering. Relevance is decided by the `gate` job's `IGNORED` list, which is an **ignore** list: anything it does not recognise runs the whole harness. The gate also self-tests, deriving the must-always-run set from the `uses: ./<action>` lines in every one of the harness's files, so it fails closed if `IGNORED` ever grows to swallow a real action path.

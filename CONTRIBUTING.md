@@ -70,8 +70,8 @@ should pin an exact `v0.x.y` tag. After the 1.0.0 release, we'll add floating ma
 5. **Drop any `@v0` workarounds the release makes obsolete.** `build-jupyter-cache` calls
    `setup-environment` and `build-lectures` at the pinned `@v0` ref (GitHub forbids expressions
    in `uses:`), so a fix to a sibling action only reaches that chain when `v0` moves in step 3.
-   The action harness carries explicit workarounds for that window; grep
-   `.github/workflows/test-actions.yml` for `@v0` and remove any that this release resolves.
+   The action harness carries explicit workarounds for that window; grep its files,
+   `.github/workflows/test-actions*.yml`, for `@v0` and remove any that this release resolves.
    Currently outstanding: none. Add an entry here whenever you introduce one — a workaround with
    no entry is one a future releaser will not find.
 
@@ -269,7 +269,10 @@ creation of the workflow *run*, so no check run is published for that commit and
 that can be skipped. Relevance is decided by the `gate` job instead, which skips the jobs (a
 skipped job reports success to a required check). If the harness should ignore a new kind of path,
 extend `IGNORED` in that job; it is an ignore list, so anything unrecognised runs the harness
-rather than silently passing.
+rather than silently passing. The harness's jobs are in `test-actions.yml` and five files it
+calls by area, `test-actions-*.yml`, which run only through it and take no trigger of their
+own; [TESTING.md](docs/dev/TESTING.md#the-action-harness) lists them, and says where a new job
+goes.
 
 The `gate` job also checks the user manual, so a docs-only PR is checked too. Every action has a
 chapter in `docs/user/actions/`, and every reusable workflow a lecture repository calls one in
@@ -283,7 +286,10 @@ commit what it writes. It also checks every example in
 actionlint. [docs/dev/CHAPTER-TEMPLATE.md](docs/dev/CHAPTER-TEMPLATE.md)
 lists the checks and how to run them locally. The gate also lints `.github/workflows/` with
 actionlint, and the actions' `run:` scripts and `scripts/*.sh` with `scripts/lint-shell.py`,
-which also fails on any `${{ }}` in a `run:` script, an action's or a workflow's. Fix what they report. A shellcheck
+which also fails on any `${{ }}` in a `run:` script, an action's or a workflow's. Fix what they report.
+And it fails any workflow file over 460,000 bytes, short of GitHub's 500 KB limit, past which
+no run starts and the required check is never reported: split the file, as
+[TESTING.md](docs/dev/TESTING.md#the-gate) describes. A shellcheck
 finding that is wrong for one command takes a `# shellcheck disable=SC<code> # <reason>` line
 just before that command; any other actionlint ignore goes in `.github/actionlint.yaml`, limited
 to its file, with the reason.
