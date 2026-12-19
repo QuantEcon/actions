@@ -82,11 +82,8 @@ concurrency:
 permissions:
   contents: read
 
-env:
-  SALT: ${{ github.run_id }}-${{ github.run_attempt }}
-  # templates/ci.yml's pdf-check switch, set where the template sets it, so the
-  # pdf-check-* jobs below run the template's plumbing (see their header).
-  PDF_CHECK: 'true'
+# No workflow-level env: a called workflow gets none of its caller's, so each
+# area's file sets what its jobs read (SALT, PDF_CHECK).
 
 jobs:
   # ==========================================================================
@@ -187,10 +184,10 @@ jobs:
           # jobs that invoke most actions are in the area files, and one action
           # may be invoked from one of them alone, as preview-workers is from
           # preview-wiring. Each is read here and must run the harness itself.
-          # A test-actions-*.yml that this file does not call would never run,
-          # so it fails here too.
+          # A test-actions-*.yml or .yaml that this file does not call would
+          # never run, so it fails here too.
           mapfile -t HARNESS < <(echo .github/workflows/test-actions.yml; grep -oE '^[[:space:]]*uses: \./\.github/workflows/[A-Za-z0-9_.-]+' .github/workflows/test-actions.yml | sed 's|.*uses: \./||' | sort -u)
-          for f in .github/workflows/test-actions-*.yml; do
+          for f in .github/workflows/test-actions-*.yml .github/workflows/test-actions-*.yaml; do
             [ -e "$f" ] || continue
             case " ${HARNESS[*]} " in
               *" $f "*) ;;
