@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Documentation
+- **User manual** (#179): the manual is also a site, at https://quantecon.github.io/actions/,
+  built from `docs/user` on each push to `main` with mystmd 1.15.0 and QuantEcon's manual theme,
+  manual-v0.2.2, by the new `docs.yml`. The copy on GitHub stays the canonical one, and at a
+  release's tag it is that release's manual. The site has no "Edit this page" link, since the
+  chapters' tables are generated. The workflow builds with `./build-lectures` and deploys with
+  `./publish-gh-pages` in `mode: all`, as `main` holds them, and a failed deploy files an issue.
+  A pull request that changes the manual gets an advisory check that builds the site and fails on
+  any warning mystmd writes. The manual's three links into `docs/dev` are now GitHub URLs, as the
+  site holds `docs/user` alone, and `generate-docs.py --check-examples` leaves out
+  `docs/user/_build`, where a local build writes the site.
+
 ## [0.26.0] - 2026-12-21
 
 ### Changed

@@ -1,0 +1,237 @@
+name: User manual site
+
+# Builds the user manual, docs/user, as a site with mystmd and QuantEcon's
+# manual theme, from docs/user/myst.yml, and publishes it to GitHub Pages at
+# https://quantecon.github.io/actions/. GitHub stays the manual's canonical
+# copy: the site renders the same pages, from main.
+#
+#   push to main       builds the site with ./build-lectures and deploys it
+#                      with ./publish-gh-pages in mode: all, which reads the
+#                      deploy back from the live site. Both run as main holds
+#                      them, so every push also runs their mystmd build, the
+#                      Pages deploy and the read-back on unreleased code: no
+#                      paths: filter, for that reason. A run that fails files
+#                      an issue through scripts/create-ci-failure-issue.sh.
+#   workflow_dispatch  the same, on main, with someone watching, so a failure
+#                      files nothing. On another branch nothing runs.
+#   pull_request       a pull request that changes the manual or this file:
+#                      the deploy's build without the deploy, which fails on
+#                      any warning mystmd writes, and the site as an artifact.
+#                      It is advisory, not a required check: a required check
+#                      with a paths: filter never reports on a pull request
+#                      outside its paths, which then cannot merge.
+#
+# mystmd is upstream's, from npm, pinned below and bumped by hand, as is the
+# theme's release in myst.yml: Dependabot tracks neither. The theme needs
+# mystmd 1.11.0 or later and Node 22.22 or later.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'docs/user/**'
+      - '.github/workflows/docs.yml'
+
+permissions: {}
+
+env:
+  MYSTMD_VERSION: '1.15.0'
+
+jobs:
+  check:
+    name: Build the manual, failing on any warning
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    # The newest push to a pull request wins.
+    concurrency:
+      group: docs-check-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: Install mystmd
+        run: |
+          set -euo pipefail
+          npm install -g "mystmd@$MYSTMD_VERSION"
+          echo "myst: $(command -v myst)"
+          myst --version
+
+      # mystmd writes each warning and error to stderr, and its progress to
+      # stdout, so any line on stderr fails the step. --strict does not:
+      # mystmd 1.15.0 exits 0 on a missing link target, a warning, and on an
+      # unknown directive, which it logs as an error. First, on the clean
+      # checkout, with build-lectures' flags.
+      - name: Build with mystmd, failing on any warning
+        working-directory: docs/user
+        run: |
+          set -uo pipefail
+          log="$RUNNER_TEMP/myst-stderr.log"
+          status=0
+          myst build --html --execute --strict 2> "$log" || status=$?
+          # The log quotes the pages, so stop-commands keeps a line of it
+          # from being read as a workflow command.
+          token="myst-$RANDOM$RANDOM$RANDOM"
+          echo "::stop-commands::$token"
+          cat "$log"
+          echo "::$token::"
+          warnings=$(sed -e $'s/\e\\[[0-9;]*m//g' "$log" | grep -v '^[[:space:]]*$' || true)
+          if [ -n "$warnings" ]; then
+            {
+              echo "### mystmd wrote warnings or errors"
+              echo
+              echo "This check fails on any line mystmd writes to stderr. Fix each one and push again."
+              echo
+              echo '```text'
+              printf '%s\n' "$warnings"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ "$status" -ne 0 ]; then
+            echo "::error::myst build exited with status $status: its log above says why"
+            exit "$status"
+          fi
+          if [ -n "$warnings" ]; then
+            count=$(printf '%s\n' "$warnings" | wc -l | tr -d ' ')
+            echo "::error::myst build wrote $count line(s) to stderr, and this check fails on any: the step summary lists them"
+            exit 1
+          fi
+          echo "myst build wrote nothing to stderr"
+
+      # The deploy's build, with build-lectures' own checks: an index.html
+      # written, and every page rendered. Also after a warning, so the
+      # artifact below shows the pages it is on.
+      - uses: ./build-lectures
+        id: build
+        if: ${{ !cancelled() }}
+        env:
+          # The artifact is served from its own root, not the site's base path.
+          BASE_URL: ''
+        with:
+          engine: mystmd
+          source-dir: docs/user
+
+      - name: Upload the site
+        if: ${{ !cancelled() && steps.build.outputs.build-path != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: manual-html
+          path: ${{ steps.build.outputs.build-path }}
+          if-no-files-found: error
+          retention-days: 7
+
+  deploy:
+    name: Build and deploy the manual
+    # A push to main: build, deploy to GitHub Pages, and read the deploy back
+    # from the live site. This job holds the Pages permissions while it
+    # builds; it runs only what main holds, and the manual has no code cells.
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pages: write      # the Pages deploy
+      id-token: write   # the Pages deploy's OIDC token
+    # One deploy at a time: one that has started finishes, and the newest
+    # waits its turn.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page-url }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: Install mystmd
+        run: |
+          set -euo pipefail
+          npm install -g "mystmd@$MYSTMD_VERSION"
+          echo "myst: $(command -v myst)"
+          myst --version
+
+      - uses: actions/configure-pages@v6
+        id: pages
+
+      - uses: ./build-lectures
+        id: build
+        env:
+          # The site's base path, from the Pages settings: /actions at the
+          # github.io address, and empty once a custom domain serves the site
+          # from its root.
+          BASE_URL: ${{ steps.pages.outputs.base_path }}
+        with:
+          engine: mystmd
+          source-dir: docs/user
+
+      - uses: ./publish-gh-pages
+        id: publish
+        with:
+          mode: all
+          build-dir: ${{ steps.build.outputs.build-path }}
+
+  # A push to main has nobody watching it. `cancelled` alerts as well as
+  # `failure`, since a job killed by timeout-minutes concludes cancelled; but
+  # a deploy waiting in the pages group is cancelled when a newer one joins
+  # it, and the newer run reports for itself, so a cancelled run files only
+  # when no newer run of this workflow exists on main, as build-containers.yml
+  # does.
+  notify-failure:
+    name: Report failure
+    needs: [deploy]
+    if: ${{ always() && github.event_name == 'push' && (needs.deploy.result == 'failure' || needs.deploy.result == 'cancelled') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+      actions: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Check whether a newer run superseded this one
+        id: superseded
+        if: needs.deploy.result == 'cancelled'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          # If the runs cannot be listed, report the cancellation.
+          if ! newer=$(scripts/newer-runs.sh docs.yml "$BRANCH" "$RUN_NUMBER"); then
+            echo "::warning::cannot list this workflow's runs, so the cancellation is reported"
+            exit 0
+          fi
+          if [ "$newer" -gt 0 ]; then
+            echo "superseded=true" >> "$GITHUB_OUTPUT"
+            echo "Cancelled, and $newer newer run(s) of this workflow exist on $BRANCH, which report for themselves: no issue filed."
+          fi
+
+      - name: Open or update the failure tracking issue
+        if: steps.superseded.outputs.superseded != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_LABELS: bug,infrastructure
+        run: ./scripts/create-ci-failure-issue.sh

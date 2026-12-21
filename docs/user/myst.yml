@@ -1,0 +1,60 @@
+# The user manual's site, built from these pages with mystmd and QuantEcon's
+# manual theme by .github/workflows/docs.yml, and served at
+# https://quantecon.github.io/actions/. GitHub stays the manual's canonical
+# copy: the site renders the same files, from main.
+version: 1
+project:
+  title: QuantEcon Actions
+  github: https://github.com/QuantEcon/actions
+  # No "Edit this page" link: the chapters' input and output tables, and the
+  # index's tables of actions and workflows, are generated from each
+  # action.yml by scripts/generate-docs.py, and CI fails a hand edit to one.
+  edit_url: null
+  settings:
+    parser:
+      # `$` is not maths here. The pages write `${{ }}` only in code, and with
+      # dollar maths off a stray one stays plain text.
+      dollarmath: false
+  error_rules:
+    # The pages link to a heading by the anchor GitHub gives it: GitHub shows
+    # MyST's explicit labels as text, so the manual has none, and mystmd would
+    # warn on each of those links.
+    - rule: reference-target-explicit
+      severity: ignore
+  # Every page under docs/user, in order: README.md is the index, and each
+  # `title` is a group of the contents, one level deep as the theme draws
+  # them. A page that is not listed is not built.
+  toc:
+    - file: README.md
+    - title: Guides
+      children:
+        - file: getting-started.md
+        - file: composition.md
+        - file: containers.md
+        - file: versioning.md
+        - file: security.md
+    - title: Actions
+      children:
+        - file: actions/setup-environment.md
+        - file: actions/setup-latex.md
+        - file: actions/build-lectures.md
+        - file: actions/build-jupyter-cache.md
+        - file: actions/restore-jupyter-cache.md
+        - file: actions/preview-netlify.md
+        - file: actions/preview-cloudflare.md
+        - file: actions/preview-workers.md
+        - file: actions/publish-gh-pages.md
+        - file: actions/restore-gh-pages.md
+        - file: actions/deploy-cloudflare.md
+    - title: Reusable workflows
+      children:
+        - file: workflows/deploy-release.md
+site:
+  template: https://github.com/QuantEcon/quantecon-theme.mystmd/releases/download/manual-v0.2.2/quantecon-theme-manual.zip
+  options:
+    # Each page's URL follows its folder: actions/build-lectures.md is served
+    # at actions/build-lectures/.
+    folders: true
+  parts:
+    footer: |
+      The user manual of [QuantEcon/actions](https://github.com/QuantEcon/actions), built from `main`. Its canonical copy is [on GitHub](https://github.com/QuantEcon/actions/blob/main/docs/user/README.md), where each release's tag holds the manual for that version.
