@@ -1,0 +1,29 @@
+# The slug check's toc as a Jupyter Book _toc.yml (#402), the pages of
+# myst.yml's project.toc in the same order. build-mystmd copies it in as
+# _toc.yml beside a myst.yml with no project.toc, which mystmd then reads it
+# for. Its root keeps its own slug, intro, where a myst.yml's first page has
+# index, so the slugs that differ from myst.yml's are noted.
+format: jb-book
+root: intro
+parts:
+  - caption: Slugs
+    chapters:
+      - file: McCall_Model
+      - file: 01_numbered
+      - file: 19th_century
+      - file: 2024_review
+      - file: 34567_five_digits
+      - file: os.egm
+      - file: r&d
+      - file: ___
+      - file: 日本語
+      - file: a_lecture_name_long_enough_to_pass_the_fifty_char_x_limit
+      - file: a_lecture_name_long_enough_to_pass_the_fifty_char_y_limit
+      - file: index                  # index, unnumbered: no page has it before
+  - caption: A Part
+    chapters:
+      - file: part/mccall_model
+      - file: part/index             # index-1
+      - file: part/intro             # intro-1, after the root's intro
+      - file: 03_part/notes
+      - file: part/___

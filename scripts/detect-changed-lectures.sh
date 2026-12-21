@@ -5,7 +5,8 @@
 # so the change detection (and its filtering rules) live in one place.
 #
 # Inputs (environment variables):
-#   LECTURES_DIR  - directory holding lecture .md files (e.g. "lectures")
+#   LECTURES_DIR  - directory holding lecture .md files (e.g. "lectures"), or
+#                   "." for the repository root
 #   TOC_FILE      - optional: a _toc.yml whose pages are the lectures (#336),
 #                   or with ENGINE=mystmd a myst.yml (#402)
 #   ENGINE        - optional: jb1, the default, or mystmd, what builds the
@@ -46,6 +47,8 @@
 #
 # Note: lectures_dir is treated as a *literal* path (quoted-glob matching),
 # not a regex, so values containing regex metacharacters behave correctly.
+# "." is the repository root: git's paths have no "./", so a lecture's path
+# is matched with no prefix at all, and every .md in the repository counts.
 
 # shellcheck source=scripts/workflow-command.sh
 . "$(dirname "${BASH_SOURCE[0]}")/workflow-command.sh"
@@ -53,6 +56,9 @@
 : "${BASE_SHA:?BASE_SHA is required}"
 : "${HEAD_SHA:?HEAD_SHA is required}"
 lectures_dir="${LECTURES_DIR:-lectures}"
+# What a lecture's path starts with: "<lectures-dir>/", or nothing for ".".
+prefix="${lectures_dir}/"
+[ "$lectures_dir" != . ] || prefix=""
 toc_file="${TOC_FILE:-}"
 engine="${ENGINE:-jb1}"
 
@@ -186,11 +192,11 @@ if [ -n "$all_changed" ]; then
       continue
     fi
 
-    # Path filters — quoted "$lectures_dir" keeps it literal, so a dir name
+    # Path filters — quoted "$prefix" keeps it literal, so a dir name
     # with '.', '+', etc. doesn't act as a regex.
-    [[ "$file" == "$lectures_dir"/*.md ]] || continue   # under lectures dir, .md
-    [[ "$file" != "$lectures_dir"/_* ]]   || continue   # skip _config, _toc, ...
-    [[ "$file" != "$lectures_dir/intro.md" ]] || continue
+    [[ "$file" == "$prefix"*.md ]] || continue      # under lectures dir, .md
+    [[ "$file" != "$prefix"_* ]]   || continue      # skip _config, _toc, ...
+    [[ "$file" != "${prefix}intro.md" ]] || continue
     [ -f "$file" ] || continue
 
     echo "✓ Changed: $file"
@@ -249,7 +255,7 @@ elif [ "$engine" = mystmd ]; then
   # _toc.yml is.
   echo "strip-lectures-dir=false" >> "$GITHUB_OUTPUT"
   echo "📁 engine: mystmd - each link is the slug of the lecture's file name"
-elif [ -f "${lectures_dir}/_toc.yml" ]; then
+elif [ -f "${prefix}_toc.yml" ]; then
   echo "strip-lectures-dir=true" >> "$GITHUB_OUTPUT"
   echo "📁 _toc.yml found in ${lectures_dir}/ - will strip directory from URLs"
 else

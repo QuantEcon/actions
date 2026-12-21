@@ -42,12 +42,12 @@
 //     toc-file that is not a plain path from the repository root;
 //   - with engine (#402): jb1, given or empty, renders every fixture above
 //     as before; mystmd links each lecture at its page's slug, the MYSTMD
-//     fixtures, and, with dp's myst.yml as toc-file, the placeholder lists
-//     the files of ../preview-toc/changes.tsv that ../preview-toc/
-//     dp-mystmd.tsv lists, at its slugs, as preview-change-detection asserts
-//     of the deploy's change detection; the input check refuses any other
-//     value, as build-lectures does. build-mystmd checks the slugs against a
-//     real mystmd build.
+//     fixtures, and, with dp's myst.yml as toc-file, or its _toc.yml, read
+//     as mystmd reads one, the placeholder lists the files of
+//     ../preview-toc/changes.tsv that ../preview-toc/dp-mystmd.tsv lists, at
+//     its slugs, as preview-change-detection asserts of the deploy's change
+//     detection; the input check refuses any other value, as build-lectures
+//     does. build-mystmd checks the slugs against a real mystmd build.
 //
 // Usage: node test.cjs STEPS_JSON, where STEPS_JSON maps each action's
 // directory to its `check-inputs`, `comment-script` and `comment` steps, the
@@ -1115,6 +1115,15 @@ async function main() {
       pages: ['on'] },
     { name: 'not the root, even where an entry names it again', text: 'root: intro\nchapters:\n- file: intro\n- file: a\n- file: a\n', pages: ['a'] },
   ];
+  await check("the toc reader: every file entry in files, the root's and a repeat's included, and mystmd's reading of the toc with them", async () => {
+    const text = 'format: jb-book\nroot: intro.md\nchapters:\n- file: intro\n- file: a\n- file: a\n';
+    const { files } = script.readToc(text);
+    if (files.join(',') !== 'intro,a,a') throw new Error(`files [${files.join(', ')}], not [intro, a, a]`);
+    const got = JSON.stringify(script.readMystJbToc(text));
+    const want = JSON.stringify({ entries: ['intro', 'intro', 'a', 'a'], folders: false, rootSlug: true });
+    if (got !== want) throw new Error(`read ${got}, not ${want}`);
+    if (script.readMystJbToc('chapters:\n- file: a\n') !== null) throw new Error('read a toc with no root:');
+  });
   for (const t of readerCases) {
     await check(`the toc reader: ${t.name}`, async () => {
       const { pages } = script.readToc(t.text);
@@ -1133,6 +1142,13 @@ async function main() {
     { name: 'with engine: mystmd, a page whose slug is empty is not listed, nor its file, so the two stay paired; a second one is -1, as mystmd numbers it', engine: 'mystmd', tocFile: 'lectures/myst.yml',
       text: 'project:\n  toc:\n    - file: intro.md\n    - file: ___.md\n    - file: b.md\n    - file: 日本語.md\n    - file: index.md\n',
       files: ['lectures/___.md', 'lectures/b.md', 'lectures/index.md', 'lectures/日本語.md'], found: [['lectures/b.md', 'b'], ['lectures/index.md', 'index-1'], ['lectures/日本語.md', '-1']] },
+    { name: "with engine: mystmd, a _toc.yml, read as mystmd reads one: its root keeps its own slug, so index.md is index, and the root's name is numbered", engine: 'mystmd', tocFile: 'lectures/_toc.yml',
+      text: 'format: jb-book\nroot: intro\nchapters:\n- file: index\n- file: sub/intro\n  sections:\n  - file: sub/index\n- file: b\n',
+      files: ['lectures/b.md', 'lectures/index.md', 'lectures/intro.md', 'lectures/sub/index.md', 'lectures/sub/intro.md'],
+      found: [['lectures/b.md', 'b'], ['lectures/index.md', 'index'], ['lectures/sub/index.md', 'index-1'], ['lectures/sub/intro.md', 'intro-1']] },
+    { name: 'with engine: mystmd, a myst.yml with a project.toc is read for it, even with a root: elsewhere', engine: 'mystmd', tocFile: 'lectures/myst.yml',
+      text: 'project:\n  toc:\n    - file: intro.md\n    - file: index.md\nroot: other\n',
+      files: ['lectures/index.md'], found: [['lectures/index.md', 'index-1']] },
   ];
   for (const t of selectCases) {
     await check(`toc-file's choice: ${t.name}`, async () => {
@@ -1197,11 +1213,19 @@ async function main() {
     if (result.log.some(l => l.startsWith('warning:'))) throw new Error(`a warning; log: [${result.log.join(' | ')}]`);
   });
 
-  await check('with engine: mystmd, the placeholder, with a _toc.yml as toc-file: warns, and posts the comment with no lectures', async () => {
+  await check("with engine: mystmd, the placeholder, with dp's _toc.yml as toc-file: reads it as mystmd reads a _toc.yml, and renders netlify-pending-mystmd-keyed-toc.md, as with its myst.yml", async () => {
     const g = golden('netlify-pending-mystmd-keyed-toc');
     const result = await runSteps(steps, g.action, { ...g.env, TOC_FILE: DP_TOC }, [], g.api);
     const w = oneWrite(result);
-    const warning = /^warning: toc-file sites\/dp\/_toc\.yml has no project\.toc, which engine: mystmd reads the pages from, so no changed lectures are listed$/;
+    if (result.log.some(l => l.startsWith('warning:'))) throw new Error(`a warning; log: [${result.log.join(' | ')}]`);
+    if (w.body !== after('netlify-pending-mystmd-keyed-toc')) throw new Error(difference(after('netlify-pending-mystmd-keyed-toc'), w.body));
+  });
+
+  await check('with engine: mystmd, the placeholder, with a myst.yml that has no project.toc as toc-file: warns, and posts the comment with no lectures', async () => {
+    const g = golden('netlify-pending-mystmd-keyed-toc');
+    const result = await runSteps(steps, g.action, g.env, [], { ...g.api, tocs: { [DP_MYST]: 'version: 1\nproject:\n  title: dp\nsite:\n  toc:\n    - file: intro.md\n' } });
+    const w = oneWrite(result);
+    const warning = /^warning: toc-file sites\/dp\/myst\.yml has neither a project\.toc nor a _toc\.yml's root:, which engine: mystmd reads the pages from, so no changed lectures are listed$/;
     if (!result.log.some(l => warning.test(l))) throw new Error(`no warning matching ${warning}; log: [${result.log.join(' | ')}]`);
     if (w.body !== after('netlify-pending-keyed')) throw new Error(difference(after('netlify-pending-keyed'), w.body));
   });
@@ -1236,6 +1260,40 @@ async function main() {
     });
   }
 
+  // lectures-dir: '.' (#402), the repository root, whose files' paths have no
+  // `./`: every .md counts, by the rules of the lectures-dir cases above, as
+  // preview-change-detection's root case lists them. A file whose path
+  // starts with _, and intro.md at the root, are left out; sub/_c.md is not.
+  const ROOT_FILES = ['README.md', '_drafts/x.md', '_toc.yml', 'a.md', 'intro.md', 'new.md', 'notes.txt', 'sub/_c.md', 'sub/b.md']
+    .map(filename => ({ filename, status: filename === 'new.md' ? 'added' : 'modified' }));
+  const ROOT_LISTED = ['README.md', 'a.md', 'new.md', 'sub/_c.md', 'sub/b.md'];
+  const rootCases = [
+    { name: "the placeholder's, with _toc.yml at the root", golden: 'netlify-pending', env: { LECTURES_DIR: '.' },
+      api: { files: ROOT_FILES, contents: ['_toc.yml'] }, asked: ['getContent _toc.yml'],
+      want: ROOT_LISTED.map(f => `${f.split('/').pop().replace('.md', '')} ${NETLIFY_URL}/${f.replace('.md', '')}.html`) },
+    { name: "the deploy's, as change detection hands it the files, with _toc.yml at the root", golden: 'netlify-lectures',
+      env: { LECTURES_DIR: '.', CHANGED_FILES: ROOT_LISTED.join('\n'), STRIP_LECTURES_DIR: 'true' },
+      want: ROOT_LISTED.map(f => `${f.split('/').pop().replace('.md', '')} ${NETLIFY_URL}/${f.replace('.md', '')}.html`) },
+    { name: "the placeholder's, with engine: mystmd", golden: 'workers-pending-mystmd', env: { LECTURES_DIR: '.' },
+      api: { files: ROOT_FILES }, asked: [],
+      want: [`README ${WORKERS_URL}/readme/`, `a ${WORKERS_URL}/a/`, `new ${WORKERS_URL}/new/`, `_c ${WORKERS_URL}/c/`, `b ${WORKERS_URL}/b/`] },
+  ];
+  for (const t of rootCases) {
+    await check(`with lectures-dir '.', ${t.name}: lists every .md in the repository by lectures-dir's rules, and links each`, async () => {
+      const g = golden(t.golden);
+      const result = await runSteps(steps, g.action, { ...g.env, ...t.env }, [], t.api || g.api);
+      const w = oneWrite(result);
+      const links = linksOf(w.body);
+      if (links.join('\n') !== t.want.join('\n')) throw new Error(`linked [${links.join(', ')}], not [${t.want.join(', ')}]`);
+      if (t.asked) {
+        const listed = result.log.filter(l => l.startsWith('info: ✓ Changed: ')).map(l => l.slice('info: ✓ Changed: '.length));
+        if (listed.join('\n') !== ROOT_LISTED.join('\n')) throw new Error(`listed [${listed.join(', ')}], not [${ROOT_LISTED.join(', ')}]`);
+        const asked = result.calls.filter(c => c.startsWith('getContent')).map(c => c.replace(/@.*$/, ''));
+        if (asked.join('\n') !== t.asked.join('\n')) throw new Error(`asked for [${asked.join(', ')}], not [${t.asked.join(', ')}]`);
+      }
+    });
+  }
+
   // The myst.yml reader, and the slugs from its toc, on their own, for what
   // the fixtures above do not reach. build-mystmd checks the slugs against
   // the pages a real mystmd build writes.
@@ -1246,9 +1304,31 @@ async function main() {
     { name: "list items at the key's own indent, CRLF line ends, project's other keys, and folders: true",
       text: 'project:\r\n  downloads:\r\n  - file: d.md\r\n  toc:\r\n  - file: a.md\r\n  - file: b\r\n  exports:\r\n  - file: e.md\r\nsite:\r\n  options:\r\n    folders: true  # nested URLs\r\n',
       want: { entries: ['a.md', 'b'], folders: true } },
-    { name: "folders only from site's options",
-      text: 'project:\n  toc:\n    - file: a.md\n  options:\n    folders: true\nsite:\n  folders: true\n  options:\n    folders: false\n',
+    { name: "folders only from site's, not project's options",
+      text: 'project:\n  toc:\n    - file: a.md\n  options:\n    folders: true\nsite:\n  options:\n    folders: false\n',
       want: { entries: ['a.md'], folders: false } },
+    { name: 'folders directly under site, which mystmd moves into its options',
+      text: 'project:\n  toc:\n    - file: a.md\nsite:\n  template: book-theme\n  folders: true\n',
+      want: { entries: ['a.md'], folders: true } },
+    { name: "folders directly under site when site's options has a false one, which mystmd replaces",
+      text: 'project:\n  toc:\n    - file: a.md\nsite:\n  folders: yes\n  options:\n    folders: false\n',
+      want: { entries: ['a.md'], folders: true } },
+    { name: "site's options' folders when the one directly under site is false",
+      text: 'project:\n  toc:\n    - file: a.md\nsite:\n  folders: false\n  options:\n    folders: 1\n',
+      want: { entries: ['a.md'], folders: true } },
+    { name: 'folders that are false in both places',
+      text: 'project:\n  toc:\n    - file: a.md\nsite:\n  folders: 0\n  options:\n    folders: ~\n',
+      want: { entries: ['a.md'], folders: false } },
+    { name: 'folders as a block mapping, which is truthy, and as an empty value, which is null',
+      text: 'project:\n  toc:\n    - file: a.md\nsite:\n  folders:\n  options:\n    folders:\n      nested: false\n',
+      want: { entries: ['a.md'], folders: true } },
+    // mystmd tests !!options.folders, with js-yaml 4's values.
+    ...['yes', 'on', 'no', '1', '-1', '.inf', "'true'", "'false'", '"0"', 'True', 'TRUE'].map(v => ({
+      name: `folders: ${v}, which is on`,
+      text: `project:\n  toc:\n    - file: a.md\nsite:\n  options:\n    folders: ${v}\n`, want: { entries: ['a.md'], folders: true } })),
+    ...['false', 'False', 'FALSE', '', '~', 'null', 'NULL', '0', '-0', '00', '0x0', '0o0', '0b0', '0.0', '.0', '0e3', '.nan', "''", '""', 'null  # off'].map(v => ({
+      name: `folders: ${v}, which is off`,
+      text: `project:\n  toc:\n    - file: a.md\nsite:\n  options:\n    folders: ${v}\n`, want: { entries: ['a.md'], folders: false } })),
     { name: 'no project.toc, but a toc under site', text: 'project:\n  title: T\nsite:\n  toc:\n    - file: a.md\n', want: null },
     { name: "a top-level toc before project, which is not project's",
       text: 'toc:\n  - file: top.md\n  - file: other.md\nproject:\n  toc:\n    - file: a.md\n    - file: b.md\n', want: { entries: ['a.md', 'b.md'], folders: false } },
@@ -1270,6 +1350,15 @@ async function main() {
       toc: { entries: ['intro.md', 'Mc_Call.md', 'sub/mc_call.md', 'index.md', 'sub/index.md', 'sub/intro.md', '02_sub/a.md', '../out/a.md'], folders: true },
       want: [['Mc_Call', 'mc-call'], ['sub/mc_call', 'sub/mc-call'], ['index', 'index-1'], ['sub/index', 'sub'], ['sub/intro', 'sub/intro'],
         ['02_sub/a', 'sub/a'], ['../out/a', 'a']] },
+    { name: "with folders: true, no link for a slug with an empty part, from a folder's name or the page's own, which mystmd serves no page of its own at; numbered, it has none",
+      toc: { entries: ['intro.md', '___/a.md', 'part/___.md', 'part/___/b.md', 'part/日本語.md', 'b.md'], folders: true },
+      want: [['part/日本語', 'part/-1'], ['b', 'b']] },
+    { name: "a _toc.yml's, with rootSlug: the root's own slug counted, and no index kept for it",
+      toc: { entries: ['intro', 'index', 'sub/intro', 'sub/index', 'Intro', '___'], folders: false, rootSlug: true },
+      want: [['index', 'index'], ['sub/intro', 'intro-1'], ['sub/index', 'index-1'], ['Intro', 'intro-2']] },
+    { name: "a _toc.yml's, with rootSlug, the root named again in the toc, numbered but not linked",
+      toc: { entries: ['intro', 'intro', 'a'], folders: false, rootSlug: true },
+      want: [['a', 'a']] },
     { name: 'cut at 50 characters, then numbered',
       toc: { entries: ['intro.md', `${long}x.md`, `${long}y.md`], folders: false },
       want: [[`${long}x`, 'a-'.repeat(25)], [`${long}y`, `${'a-'.repeat(25)}-1`]] },
@@ -1323,8 +1412,8 @@ async function main() {
   });
 
   const want = 3 + CHECKS.length + GOLDEN.length + WORKERS.length + PENDING.length + 3
-    + KEYED.length + KEYED_PENDING.length + 2 + tocProblems.length + 1 + readerCases.length + selectCases.length + 1
-    + jb1.length + MYSTMD.length + MYSTMD_PENDING.length + 4 + linkCases.length + mystReaderCases.length + slugCases.length
+    + KEYED.length + KEYED_PENDING.length + 2 + tocProblems.length + 1 + readerCases.length + 1 + selectCases.length + 1
+    + jb1.length + MYSTMD.length + MYSTMD_PENDING.length + 5 + linkCases.length + rootCases.length + mystReaderCases.length + slugCases.length
     + lookup.length + 3;
   if (n !== want) {
     console.log(`::error::expected ${want} cases, ran ${n}`);

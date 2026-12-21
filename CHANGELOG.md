@@ -30,6 +30,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `dc-node-minimum` now runs `deploy-cloudflare` on Node 22.18.0, where it must set up Node 24,
   and on 22.19.0, where it must keep the runner's Node and wrangler must run on it. The three
   actions' chapters and `preview-netlify`'s comparison table give the new minimum. (#418, #410)
+- **`preview-netlify`, `preview-cloudflare`, `preview-workers`**: four follow-ups to change
+  detection and the `engine` input. `lectures-dir: .` names the repository root, in the deploy's
+  change detection and the placeholder's: every `.md` in the repository counts by the same rules,
+  so `intro.md` at the root and a path starting with `_` are left out. It matched nothing before,
+  since git's paths have no `./`, and `''` still turns detection off. With `engine: mystmd`,
+  `toc-file` also takes the site's `_toc.yml`, for a site whose `myst.yml` has no `project.toc`,
+  read as mystmd reads one: its `root:` page keeps its own slug, where a `myst.yml`'s first page
+  has `index`, so a later `index.md` is `index` and a later `intro.md` after a root `intro` is
+  `intro-1`. The `myst.yml` is not read then, so `folders` is taken as off. A `toc-file` with
+  neither a `project.toc` nor a `root:` warns, as one with no `project.toc` did. `folders` is read
+  as mystmd 1.13.0 reads it: from directly under `site:` as well as from its `options:`, and on
+  for any value but a false, null, zero or empty one, `yes` and a quoted `'false'` among them,
+  where only `true` counted. With `folders` on, a page whose folder or own name gives an empty
+  slug part, such as `part/___.md`, gets no link, where it was linked with an empty path segment,
+  as `part//`: mystmd serves no page of its own there, and fails the build for most such pages.
+  The harness's `build-mystmd` builds its slug site a third time, from a `_toc.yml`, and with a
+  page whose slug part is empty in a folder; `preview-change-detection` and `preview-comment`
+  gain cases for `lectures-dir: .` and the `_toc.yml`, and `preview-wiring` refuses an `engine` in
+  `preview-cloudflare`'s Workers mode as in Pages mode. The chapters also say that without
+  `toc-file` a mystmd site's first page named other than `intro.md` or `index.md` gets a link
+  where nothing is served, and that a Workers preview of a mystmd site, which has no `404.html`,
+  answers a missing page with a plain 404. Not breaking. (#402)
 
 ### Fixed
 - **`deploy-release`**: `verify` now reads the deploy back as `publish-gh-pages`' read-back does.

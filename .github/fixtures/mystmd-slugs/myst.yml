@@ -1,7 +1,8 @@
 # The harness's slug check (#402). build-mystmd builds this site with
-# engine: mystmd twice, as it is and with folders: true, and checks that each
-# page is where scripts/preview-comment.cjs links it. Each name is there for
-# one of mystmd's slug rules, which the comment beside it gives.
+# engine: mystmd three times, as it is, with folders: true, and with this toc
+# in jupyter-book-toc.yml as its _toc.yml, and checks that each page is where
+# scripts/preview-comment.cjs links it. Each name is there for one of
+# mystmd's slug rules, which the comment beside it gives.
 version: 1
 project:
   title: Slug Check
@@ -25,6 +26,7 @@ project:
         - file: part/index.md         # index again, or its folder's own page
         - file: part/intro.md         # the first page's name, which it does not take
         - file: 03_part/notes.md      # a folder's leading number taken off too
+        - file: part/___.md           # no slug again: -2, or with folders part/, part/index.md's page, so no link
 site:
   # The harness puts a pinned copy in _build/templates before the build, so
   # myst fetches nothing.

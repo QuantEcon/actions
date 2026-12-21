@@ -246,7 +246,8 @@ jobs:
     #   - every git failure a ::warning:: with git's own message, and never a
     #     failed step (finding L4 of the 2026-10-06 review);
     #   - with toc-file, only what the toc names, as the placeholder lists it
-    #     (#336), and with engine: mystmd each at its page's slug (#402): the
+    #     (#336), and with engine: mystmd each at its page's slug (#402), and
+    #     with lectures-dir '.' the repository root's lectures (#402): the
     #     second step.
     name: 'preview-*: change detection lists only what the pull request changed'
     runs-on: ubuntu-latest
@@ -439,8 +440,11 @@ jobs:
       # rules; and a page called EOF reaches the outputs whole. With engine
       # (#402): jb1 given writes what it writes by default, byte for byte;
       # mystmd lists from dp's myst.yml what the placeholder lists,
-      # dp-mystmd.tsv, each at its page's slug, lists by lectures-dir's rules
-      # without a toc, and does not read a _toc.yml as a myst.yml.
+      # dp-mystmd.tsv, each at its page's slug, and the same from dp's
+      # _toc.yml, read as mystmd reads one; lists by lectures-dir's rules
+      # without a toc; and warns at a myst.yml with no project.toc. And
+      # lectures-dir '.' lists every .md of the repository root by
+      # lectures-dir's rules, as the placeholder does.
       - name: Run the script with toc-file against the fixture pull request
         run: |
           set -euo pipefail
@@ -501,16 +505,17 @@ jobs:
           }
 
           # detect NAME TOC [PATH] [ENGINE]: run the script as the actions
-          # do, with TOC_FILE=TOC and, if given, PATH and ENGINE, which is
-          # otherwise not set. The log is echoed between stop-commands, so
-          # the warnings these cases expect are not raised as annotations on
-          # this job. NAME.files holds changed-files and changed-pages side
-          # by side, as <site>.tsv does.
+          # do, with TOC_FILE=TOC, LECTURES_DIR=$lectures and, if given, PATH
+          # and ENGINE, which is otherwise not set. The log is echoed between
+          # stop-commands, so the warnings these cases expect are not raised
+          # as annotations on this job. NAME.files holds changed-files and
+          # changed-pages side by side, as <site>.tsv does.
+          lectures=lectures
           detect() {
             local status=0 token="detect-$RANDOM$RANDOM$RANDOM" out="$work/$1.out" engine=()
             [ -z "${4:-}" ] || engine=("ENGINE=$4")
             : > "$out"
-            GITHUB_OUTPUT="$out" BASE_SHA="$BASE" HEAD_SHA="$HEAD_SHA" LECTURES_DIR=lectures TOC_FILE="$2" PATH="${3:-$PATH}" \
+            GITHUB_OUTPUT="$out" BASE_SHA="$BASE" HEAD_SHA="$HEAD_SHA" LECTURES_DIR="$lectures" TOC_FILE="$2" PATH="${3:-$PATH}" \
               env ${engine[@]+"${engine[@]}"} bash "$script" > "$work/$1.log" 2>&1 || status=$?
             echo "::stop-commands::$token"
             sed 's/^/    /' "$work/$1.log"
@@ -585,11 +590,22 @@ jobs:
             || fail "notoc-mystmd: strip-lectures-dir is not false, though lectures/_toc.yml is not read with mystmd"
           echo "::endgroup::"
 
-          echo "::group::jbtoc-mystmd: a _toc.yml as toc-file, with engine: mystmd"
+          # A _toc.yml's root keeps its own slug under mystmd, where a
+          # myst.yml's first page has index, but no page of dp's gives
+          # either, so the two list the same.
+          echo "::group::jbtoc-mystmd: sites/dp/_toc.yml, with engine: mystmd"
           detect jbtoc-mystmd sites/dp/_toc.yml '' mystmd
-          grep -q '^::warning::toc-file sites/dp/_toc.yml has no project.toc, which engine: mystmd reads the pages from, so no changed lectures are listed' "$work/jbtoc-mystmd.log" \
-            || fail "jbtoc-mystmd: no warning that the toc has no project.toc"
-          expect jbtoc-mystmd /dev/null
+          expect jbtoc-mystmd "$fixtures/dp-mystmd.tsv"
+          expect_no_warning jbtoc-mystmd
+          echo "::endgroup::"
+
+          echo "::group::bare-mystmd: a myst.yml with no project.toc, with engine: mystmd"
+          mkdir -p sites/bare
+          printf 'version: 1\nproject:\n  title: bare\n' > sites/bare/myst.yml
+          detect bare-mystmd sites/bare/myst.yml '' mystmd
+          grep -q "^::warning::toc-file sites/bare/myst.yml has neither a project.toc nor a _toc.yml's root:, which engine: mystmd reads the pages from, so no changed lectures are listed" "$work/bare-mystmd.log" \
+            || fail "bare-mystmd: no warning that the toc has neither a project.toc nor a root:"
+          expect bare-mystmd /dev/null
           echo "::endgroup::"
 
           echo "::group::eof: a page called EOF, the outputs' usual delimiter"
@@ -627,8 +643,40 @@ jobs:
           expect_no_warning noslug-mystmd
           echo "::endgroup::"
 
+          # lectures-dir: '.' is the repository root, whose paths in git have
+          # no ./: every .md counts, by the same rules as in a directory, so
+          # _drafts/x.md and intro.md are left out and sub/_c.md is not. The
+          # preview-comment job's placeholder lists the same from the API. A
+          # _toc.yml at the root is in lectures-dir, so jb1 strips it, which
+          # changes no path. On the code before, . matched nothing.
+          echo "::group::root: lectures-dir '.', the repository root"
+          mkdir -p "$work/root/_drafts" "$work/root/sub"
+          cd "$work/root"
+          git init -q -b main .
+          for f in intro a README _drafts/x sub/b sub/_c; do echo "# $f" > "$f.md"; done
+          echo "notes" > notes.txt
+          printf 'root: intro\nchapters:\n- file: a\n' > _toc.yml
+          git add -A && git commit -qm base
+          BASE=$(git rev-parse HEAD)
+          for f in intro.md a.md README.md _drafts/x.md sub/b.md sub/_c.md notes.txt _toc.yml; do echo "an edit" >> "$f"; done
+          echo "# new" > new.md
+          git add -A && git commit -qm "the pull request"
+          HEAD_SHA=$(git rev-parse HEAD)
+          printf '%s\n' README.md a.md new.md sub/_c.md sub/b.md > "$work/root.want"
+          lectures=.
+          detect root ''
+          expect root "$work/root.want"
+          expect_no_warning root
+          grep -qx 'strip-lectures-dir=true' "$work/root.out" \
+            || fail "root: strip-lectures-dir is not true, though _toc.yml is at the root, in lectures-dir ."
+          detect root-mystmd '' '' mystmd
+          expect root-mystmd "$work/root.want"
+          expect_no_warning root-mystmd
+          lectures=lectures
+          echo "::endgroup::"
+
           [ "$bad" -eq 0 ] || exit 1
-          echo "✅ with toc-file, change detection lists what each site's toc names, as the placeholder does, and warns when it cannot read the toc; engine: jb1 changes nothing, and engine: mystmd lists each page at its slug"
+          echo "✅ with toc-file, change detection lists what each site's toc names, as the placeholder does, and warns when it cannot read the toc; engine: jb1 changes nothing, and engine: mystmd lists each page at its slug; lectures-dir . lists the repository root's lectures"
 
   preview-decide:
     # #227, #193: scripts/preview-decide.sh is the one decision both preview
@@ -1719,7 +1767,9 @@ jobs:
 
       # #402: an engine that is not one of build-lectures' values fails each
       # action before anything is installed, on any event, as placeholder
-      # does. Each step would deploy on a dispatch of the harness.
+      # does, and preview-cloudflare in each of its modes. Each step would
+      # deploy on a dispatch of the harness. preview-cloudflare's value is
+      # one no engine will have: jb2 is to become one (#361).
       - name: "preview-netlify: engine 'myst'"
         id: netlify-bad-engine
         continue-on-error: true
@@ -1732,7 +1782,7 @@ jobs:
           dispatch-alias: 'dispatch-harness'
           engine: 'myst'
 
-      - name: "preview-cloudflare: engine 'jb2'"
+      - name: "preview-cloudflare, Pages mode: engine 'sphinx'"
         id: cloudflare-bad-engine
         continue-on-error: true
         uses: ./preview-cloudflare
@@ -1743,7 +1793,21 @@ jobs:
           build-dir: 'harness-site'
           lectures-dir: ''
           dispatch-alias: 'dispatch-harness'
-          engine: 'jb2'
+          engine: 'sphinx'
+
+      - name: "preview-cloudflare, Workers mode: engine 'sphinx'"
+        id: cloudflare-workers-bad-engine
+        continue-on-error: true
+        uses: ./preview-cloudflare
+        with:
+          cloudflare-api-token: 'harness-fake-token'
+          cloudflare-account-id: '00000000000000000000000000000000'
+          worker-name: 'harness-no-such-worker'
+          account-subdomain: 'quantecon-harness'
+          build-dir: 'harness-site'
+          lectures-dir: ''
+          dispatch-alias: 'dispatch-harness'
+          engine: 'sphinx'
 
       - name: "preview-workers: engine 'MYSTMD'"
         id: workers-bad-engine
@@ -1759,29 +1823,33 @@ jobs:
           dispatch-alias: 'dispatch-harness'
           engine: 'MYSTMD'
 
+      # Each case is the action's directory, which names its CLI's install
+      # directory, then the mode, if any, after a comma.
       - name: Assert an invalid engine failed before any install
         env:
           RESULTS: |
             preview-netlify|${{ steps.netlify-bad-engine.outcome }}|${{ steps.netlify-bad-engine.outputs.deployed }}|${{ steps.netlify-bad-engine.outputs.deploy-url }}
-            preview-cloudflare|${{ steps.cloudflare-bad-engine.outcome }}|${{ steps.cloudflare-bad-engine.outputs.deployed }}|${{ steps.cloudflare-bad-engine.outputs.deploy-url }}
+            preview-cloudflare, Pages mode|${{ steps.cloudflare-bad-engine.outcome }}|${{ steps.cloudflare-bad-engine.outputs.deployed }}|${{ steps.cloudflare-bad-engine.outputs.deploy-url }}
+            preview-cloudflare, Workers mode|${{ steps.cloudflare-workers-bad-engine.outcome }}|${{ steps.cloudflare-workers-bad-engine.outputs.deployed }}|${{ steps.cloudflare-workers-bad-engine.outputs.deploy-url }}
             preview-workers|${{ steps.workers-bad-engine.outcome }}|${{ steps.workers-bad-engine.outputs.deployed }}|${{ steps.workers-bad-engine.outputs.deploy-url }}
         run: |
           set -euo pipefail
           bad=0 n=0
-          while IFS='|' read -r action outcome deployed url; do
-            [ -n "$action" ] || continue
+          while IFS='|' read -r case outcome deployed url; do
+            [ -n "$case" ] || continue
             n=$((n + 1))
+            action=${case%%,*}
             if [ "$outcome" != "failure" ] || [ "$deployed" != "false" ] || [ -n "$url" ]; then
-              echo "::error::$action: expected outcome=failure, deployed=false and no deploy-url, got outcome=[$outcome] deployed=[$deployed] deploy-url=[$url]"
+              echo "::error::$case: expected outcome=failure, deployed=false and no deploy-url, got outcome=[$outcome] deployed=[$deployed] deploy-url=[$url]"
               bad=1
             elif compgen -G "$RUNNER_TEMP/$action.*" > /dev/null; then
-              echo "::error::$action: $(compgen -G "$RUNNER_TEMP/$action.*") exists, so an invalid engine got as far as the CLI install"
+              echo "::error::$case: $(compgen -G "$RUNNER_TEMP/$action.*") exists, so an invalid engine got as far as the CLI install"
               bad=1
             else
-              echo "✓ $action: refused the engine before installing its CLI"
+              echo "✓ $case: refused the engine before installing its CLI"
             fi
           done <<< "$RESULTS"
-          [ "$n" -eq 3 ] || { echo "::error::expected 3 cases, read $n"; exit 1; }
+          [ "$n" -eq 4 ] || { echo "::error::expected 4 cases, read $n"; exit 1; }
           [ "$bad" -eq 0 ]
           echo "✅ an engine other than jb1 or mystmd fails each action before anything is installed"
 
