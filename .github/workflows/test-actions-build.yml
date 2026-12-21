@@ -2181,16 +2181,20 @@ jobs:
       # #402: with engine: mystmd the preview actions link a changed lecture
       # at the slug mystmd gives its page, which scripts/preview-comment.cjs
       # works out itself. .github/fixtures/mystmd-slugs/ has a page for each
-      # of mystmd's slug rules, and is built here as it is and with
-      # folders: true. On the code before #402 there is no slug to check:
+      # of mystmd's slug rules, and is built here as it is, with
+      # folders: true, and with its pages in a _toc.yml, which mystmd reads
+      # when myst.yml has no project.toc, and whose root keeps its own slug.
+      # Before #402's follow-ups, toc-select warned at a _toc.yml with
+      # engine: mystmd, and listed nothing. On the code before #402 there is
+      # no slug to check:
       # the comment linked every page as <page>.html, which a mystmd build
       # never writes. With folders: true, part/___.md's slug has an empty
       # part, and its folder is part/index.md's page, so it must have no
       # link; before #402's follow-ups it was linked at part//.
-      - name: Copy the slug check's site, as it is and with folders true
+      - name: Copy the slug check's site, as it is, with folders true, and with a _toc.yml
         run: |
           set -euo pipefail
-          for d in harness-slugs harness-slugs-folders; do
+          for d in harness-slugs harness-slugs-folders harness-slugs-toc; do
             cp -r .github/fixtures/mystmd-slugs "$d"
             mkdir -p "$d/_build/templates/site/myst"
             cp -r book-theme "$d/_build/templates/site/myst/book-theme"
@@ -2198,6 +2202,12 @@ jobs:
           sed -i 's/^    folders: false$/    folders: true/' harness-slugs-folders/myst.yml
           grep -qx '    folders: true' harness-slugs-folders/myst.yml \
             || { echo "::error::fixture setup failed: harness-slugs-folders/myst.yml does not set folders: true"; exit 1; }
+          # The toc moves from myst.yml's project.toc to _toc.yml.
+          mv harness-slugs-toc/jupyter-book-toc.yml harness-slugs-toc/_toc.yml
+          sed -i '/^  toc:$/,/^site:$/{/^site:$/!d}' harness-slugs-toc/myst.yml
+          if grep -q '^  toc:' harness-slugs-toc/myst.yml || ! grep -qx 'site:' harness-slugs-toc/myst.yml; then
+            echo "::error::fixture setup failed: harness-slugs-toc/myst.yml still has a project.toc, or lost its site"; exit 1
+          fi
 
       - name: Build the slug check's site
         uses: ./build-lectures
@@ -2211,9 +2221,15 @@ jobs:
           engine: mystmd
           source-dir: harness-slugs-folders
 
+      - name: Build the slug check's site from its _toc.yml
+        uses: ./build-lectures
+        with:
+          engine: mystmd
+          source-dir: harness-slugs-toc
+
       # Every page of each site goes to toc-select, as the deploy's change
-      # detection hands it the changed files, with the site's myst.yml as
-      # toc-file. Each page it lists must be at its link, <link>/index.html,
+      # detection hands it the changed files, with the site's myst.yml, or
+      # its _toc.yml, as toc-file. Each page it lists must be at its link, <link>/index.html,
       # with the page's own "Slug check" line on it, so a link to another
       # page fails too; the first page, which it does not list, must be the
       # site's index.html; and the build must write no other page.
@@ -2224,12 +2240,13 @@ jobs:
           fail() { echo "::error::$*"; bad=1; }
           # The line a page carries, as its HTML has it: [<file>], & as &amp;.
           mark() { printf '[%s]' "$1" | sed 's/&/\&amp;/g'; }
-          for site in harness-slugs harness-slugs-folders; do
-            echo "::group::$site"
+          for site in harness-slugs:myst.yml harness-slugs-folders:myst.yml harness-slugs-toc:_toc.yml; do
+            toc=${site#*:} site=${site%%:*}
+            echo "::group::$site, from its $toc"
             html="$site/_build/html"
             links="$RUNNER_TEMP/$site.links"
             find "$site" -name '*.md' -not -path "$site/_build/*" | sort \
-              | ENGINE=mystmd TOC_FILE="$site/myst.yml" LECTURES_DIR=lectures node scripts/preview-comment.cjs toc-select > "$links" \
+              | ENGINE=mystmd TOC_FILE="$site/$toc" LECTURES_DIR=lectures node scripts/preview-comment.cjs toc-select > "$links" \
               || fail "$site: toc-select failed"
             while IFS=$'\t' read -r file link; do
               page="$html/$link/index.html"
@@ -2250,7 +2267,7 @@ jobs:
             echo "::endgroup::"
           done
           [ "$bad" -eq 0 ] || exit 1
-          echo "✅ each page of a mystmd site, under each of mystmd's slug rules, with and without folders, is where the preview links it"
+          echo "✅ each page of a mystmd site, under each of mystmd's slug rules, with and without folders, and from a _toc.yml, is where the preview links it"
 
       # Expect an ::error:: annotation from build-lectures in this job's log:
       # it is the action working.

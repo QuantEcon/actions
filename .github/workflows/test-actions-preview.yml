@@ -439,8 +439,9 @@ jobs:
       # rules; and a page called EOF reaches the outputs whole. With engine
       # (#402): jb1 given writes what it writes by default, byte for byte;
       # mystmd lists from dp's myst.yml what the placeholder lists,
-      # dp-mystmd.tsv, each at its page's slug, lists by lectures-dir's rules
-      # without a toc, and does not read a _toc.yml as a myst.yml.
+      # dp-mystmd.tsv, each at its page's slug, and the same from dp's
+      # _toc.yml, read as mystmd reads one; lists by lectures-dir's rules
+      # without a toc; and warns at a myst.yml with no project.toc.
       - name: Run the script with toc-file against the fixture pull request
         run: |
           set -euo pipefail
@@ -585,11 +586,22 @@ jobs:
             || fail "notoc-mystmd: strip-lectures-dir is not false, though lectures/_toc.yml is not read with mystmd"
           echo "::endgroup::"
 
-          echo "::group::jbtoc-mystmd: a _toc.yml as toc-file, with engine: mystmd"
+          # A _toc.yml's root keeps its own slug under mystmd, where a
+          # myst.yml's first page has index, but no page of dp's gives
+          # either, so the two list the same.
+          echo "::group::jbtoc-mystmd: sites/dp/_toc.yml, with engine: mystmd"
           detect jbtoc-mystmd sites/dp/_toc.yml '' mystmd
-          grep -q '^::warning::toc-file sites/dp/_toc.yml has no project.toc, which engine: mystmd reads the pages from, so no changed lectures are listed' "$work/jbtoc-mystmd.log" \
-            || fail "jbtoc-mystmd: no warning that the toc has no project.toc"
-          expect jbtoc-mystmd /dev/null
+          expect jbtoc-mystmd "$fixtures/dp-mystmd.tsv"
+          expect_no_warning jbtoc-mystmd
+          echo "::endgroup::"
+
+          echo "::group::bare-mystmd: a myst.yml with no project.toc, with engine: mystmd"
+          mkdir -p sites/bare
+          printf 'version: 1\nproject:\n  title: bare\n' > sites/bare/myst.yml
+          detect bare-mystmd sites/bare/myst.yml '' mystmd
+          grep -q "^::warning::toc-file sites/bare/myst.yml has neither a project.toc nor a _toc.yml's root:, which engine: mystmd reads the pages from, so no changed lectures are listed" "$work/bare-mystmd.log" \
+            || fail "bare-mystmd: no warning that the toc has neither a project.toc nor a root:"
+          expect bare-mystmd /dev/null
           echo "::endgroup::"
 
           echo "::group::eof: a page called EOF, the outputs' usual delimiter"

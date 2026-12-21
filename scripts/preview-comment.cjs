@@ -205,10 +205,11 @@ async function findComments({ github, owner, repo, issueNumber, provider, key = 
 // runs this same function, so the two read a toc alike. Their lists can still
 // differ where the files they start from do: git quotes a path with a
 // character outside ASCII, such as café.md, and change detection then drops
-// it, while the API's list keeps it, with or without a toc.
+// it, while the API's list keeps it, with or without a toc. `files` is every
+// `file:` entry, in order, none left out, for readMystJbToc.
 function readToc(text) {
   let root = '';
-  const pages = [];
+  const files = [];
   for (const line of text.split(/\r?\n/)) {
     const m = line.match(/^\s*(?:-\s+)?(root|file)\s*:\s*(.*)$/);
     if (!m) continue;
@@ -218,9 +219,21 @@ function readToc(text) {
     value = value.replace(/\.md$/, '');
     if (!value) continue;
     if (m[1] === 'root') root = value;
-    else if (!pages.includes(value)) pages.push(value);
+    else files.push(value);
   }
-  return { root, pages: pages.filter(p => p !== root) };
+  return { root, pages: [...new Set(files)].filter(p => p !== root), files };
+}
+
+// A _toc.yml's table of contents as mystmd 1.13.0 reads one, for toc-file
+// with engine: mystmd (#402): mystmd reads the site's _toc.yml when its
+// myst.yml has no project.toc. The entries are its `root:` page and then
+// every `file:` entry, read as readToc reads them, and the root page keeps
+// its own slug, which mystLinks counts, where a myst.yml's first page has
+// `index`. Null with no `root:`. `folders` is off: the setting is in the
+// site's myst.yml, which is not read with a _toc.yml.
+function readMystJbToc(text) {
+  const { root, files } = readToc(text);
+  return root ? { entries: [root, ...files], folders: false, rootSlug: true } : null;
 }
 
 // A myst.yml's table of contents, for toc-file with engine: mystmd (#402):
@@ -321,7 +334,11 @@ function slugToUrl(slug) {
 // file name's, and with `folders: true` each folder's slug before it, joined
 // by `.`, except for a file outside the toc's folder. A slug already given,
 // to a page before it in the toc or `index` to the first, gets `-1`, then
-// `-2`. A folder's own page, `<folder>/index.md`, has the slug
+// `-2`. With `rootSlug`, for a _toc.yml, the first page has its own slug in
+// place of `index`, and is counted as the others are, so a later `index.md`
+// is `index`, and a later `intro.md` after a root `intro` is `intro-1`; the
+// first page is still the site's index, served at its root, with no link. A
+// folder's own page, `<folder>/index.md`, has the slug
 // `<folder>.index`, numbered on `<folder>`. The counts are a plain object, as
 // mystmd's are. Every page is taken to exist, as mystmd's build needs. A page
 // whose slug is empty, from a name with none of a-z and 0-9, is counted as
@@ -332,11 +349,11 @@ function slugToUrl(slug) {
 // folder, which serves the folder's own page, and with no such page the
 // build fails; with a folder's part empty, `___/a.md` or `part/___/a.md`,
 // the build fails. build-mystmd builds `part/___.md`.
-function mystLinks({ entries, folders }) {
+function mystLinks({ entries, folders, rootSlug = false }) {
   const key = entry => path.posix.normalize(entry).replace(/\.md$/, '');
-  const counts = { index: 1 };
+  const counts = rootSlug ? {} : { index: 1 };
   const links = new Map();
-  for (const entry of entries.slice(1)) {
+  for (const entry of rootSlug ? entries : entries.slice(1)) {
     const file = path.posix.normalize(entry);
     const base = path.posix.basename(file);
     const ext = ['.md', '.ipynb', '.tex', '.myst.json'].find(e => base.endsWith(e));
@@ -364,16 +381,17 @@ function mystLinks({ entries, folders }) {
 // in lecturesDir, as for a site built from a pool of lectures. Each is listed
 // when the toc names its page. So a toc at the repository root reads
 // lectures/a.md as the page lectures/a, never as a. With engine: mystmd the
-// toc is a myst.yml's, and a file's page is its place in the site, from
+// toc is a myst.yml's project.toc or, without one, a _toc.yml, read as
+// mystmd reads it, and a file's page is its place in the site, from
 // mystLinks. `problem` is set, and nothing is listed, when the toc names no
 // page.
 function tocSelect(files, { lecturesDir, tocFile, text, engine = 'jb1' }) {
   // Each page the toc names, and its link.
   let links;
   if (engine === 'mystmd') {
-    const toc = readMystToc(text);
+    const toc = readMystToc(text) || readMystJbToc(text);
     if (!toc) {
-      return { found: [], problem: `toc-file ${tocFile} has no project.toc, which engine: mystmd reads the pages from, so no changed lectures are listed` };
+      return { found: [], problem: `toc-file ${tocFile} has neither a project.toc nor a _toc.yml's root:, which engine: mystmd reads the pages from, so no changed lectures are listed` };
     }
     links = mystLinks(toc);
   } else {
@@ -569,7 +587,7 @@ async function run({ github, context, core }) {
 
 module.exports = {
   PROVIDERS, STATES, ENGINES, BOT_LOGIN, marker, headings, render, findComments,
-  readToc, readMystToc, createSlug, slugToUrl, mystLinks, tocSelect, changedLectures, run,
+  readToc, readMystToc, readMystJbToc, createSlug, slugToUrl, mystLinks, tocSelect, changedLectures, run,
 };
 
 // For scripts/detect-changed-lectures.sh, which has the checkout but no

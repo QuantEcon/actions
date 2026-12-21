@@ -1,7 +1,8 @@
 # The harness's slug check (#402). build-mystmd builds this site with
-# engine: mystmd twice, as it is and with folders: true, and checks that each
-# page is where scripts/preview-comment.cjs links it. Each name is there for
-# one of mystmd's slug rules, which the comment beside it gives.
+# engine: mystmd three times, as it is, with folders: true, and with this toc
+# in jupyter-book-toc.yml as its _toc.yml, and checks that each page is where
+# scripts/preview-comment.cjs links it. Each name is there for one of
+# mystmd's slug rules, which the comment beside it gives.
 version: 1
 project:
   title: Slug Check
