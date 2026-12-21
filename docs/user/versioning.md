@@ -47,3 +47,5 @@ This manual describes `main`. For the version a workflow names, open the manual 
 ## Container images
 
 The QuantEcon container images are versioned apart from the actions. A workflow names one in its `container:` block, and the templates name `:latest`, which moves whenever a change to an image merges. Pin an image by its digest to keep it fixed. [Containers](containers.md) covers when the images change and how to pin one.
+
+Red proof, not for merging: [a heading that does not exist](containers.md#no-such-heading).
