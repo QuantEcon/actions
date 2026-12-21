@@ -525,6 +525,22 @@ jobs:
         run: |
           "$RUNNER_TEMP/docs-venv/bin/python" scripts/lint-shell.py
 
+      # #417: each area's certify job, and harness-summary, fail a job that did
+      # not succeed, but see only the jobs in their needs:. One left out passes
+      # unseen when it is skipped, and in this file when it fails too. So every
+      # job must be in its file's certify job's needs:, or harness-summary's
+      # here, apart from those on the script's LEFT_OUT list, which must be
+      # skipped; validate-containers.yml, whose jobs skip by design, is on its
+      # NOT_CERTIFIED list. Either list's stale entry fails, and so does reading
+      # no area's file. Its self-test runs first, on small made-up harnesses.
+      # Last, after actionlint has reported any malformed workflow, or needs:
+      # naming no job, at its line.
+      - name: Check every harness job is in its file's certify needs:, or harness-summary's
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/docs-venv/bin/python" scripts/check-harness-needs.py --self-test
+          "$RUNNER_TEMP/docs-venv/bin/python" scripts/check-harness-needs.py
+
   # ==========================================================================
   # Every action — the workflow-command helper, and a line break in an input
   # (#267)
@@ -884,6 +900,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: always()
+    # Every other job in this file, a caller included: the gate fails one
+    # that is missing (scripts/check-harness-needs.py).
     needs:
       - gate
       - workflow-command-helper

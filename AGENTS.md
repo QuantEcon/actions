@@ -33,6 +33,7 @@ pip install -r scripts/requirements.txt
 python3 scripts/generate-docs.py --check --check-examples --actionlint "$(command -v actionlint)"
 actionlint
 python3 scripts/lint-shell.py
+python3 scripts/check-harness-needs.py
 ```
 
-As the gate does, `actionlint` lints `.github/workflows/`. `scripts/lint-shell.py` shellchecks the actions' `run:` scripts and `scripts/*.sh`, and fails on a `${{ }}` in any action's or workflow's `run:` script. Both need `shellcheck` on your `PATH`: without it, actionlint skips the `run:` scripts without a word. Run `shellcheck` on any other shell you change.
+As the gate does, `actionlint` lints `.github/workflows/`. `scripts/lint-shell.py` shellchecks the actions' `run:` scripts and `scripts/*.sh`, and fails on a `${{ }}` in any action's or workflow's `run:` script. Both need `shellcheck` on your `PATH`: without it, actionlint skips the `run:` scripts without a word. Run `shellcheck` on any other shell you change. `scripts/check-harness-needs.py` fails a harness job missing from its file's `certify` job's `needs:`, or `harness-summary`'s: see [Adding a job](docs/dev/TESTING.md#adding-a-job).

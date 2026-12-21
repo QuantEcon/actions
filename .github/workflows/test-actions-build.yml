@@ -2886,7 +2886,8 @@ jobs:
   # in run 50152244201 four of the five `Container images / …` jobs were
   # skipped, and harness-summary logged `container-images: success`. So this
   # job needs every other job in this file, and fails unless each succeeded,
-  # which fails its caller. A job added to this file goes in its needs:.
+  # which fails its caller. A job added to this file goes in its needs:, and
+  # the gate fails one that is not (scripts/check-harness-needs.py).
   certify:
     name: 'certify: every job in this file succeeded'
     runs-on: ubuntu-latest

@@ -289,7 +289,10 @@ actionlint, and the actions' `run:` scripts and `scripts/*.sh` with `scripts/lin
 which also fails on any `${{ }}` in a `run:` script, an action's or a workflow's. Fix what they report.
 And it fails any workflow file over 460,000 bytes, short of GitHub's 500 KB limit, past which
 no run starts and the required check is never reported: split the file, as
-[TESTING.md](docs/dev/TESTING.md#the-gate) describes. A shellcheck
+[TESTING.md](docs/dev/TESTING.md#the-gate) describes. It fails a harness job that is in neither
+its file's `certify` job's `needs:` nor `harness-summary`'s, through
+`scripts/check-harness-needs.py`, whose `LEFT_OUT` list holds the jobs that must be skipped: see
+[Adding a job](docs/dev/TESTING.md#adding-a-job). A shellcheck
 finding that is wrong for one command takes a `# shellcheck disable=SC<code> # <reason>` line
 just before that command; any other actionlint ignore goes in `.github/actionlint.yaml`, limited
 to its file, with the reason.
