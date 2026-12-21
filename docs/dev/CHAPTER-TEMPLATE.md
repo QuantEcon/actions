@@ -34,13 +34,15 @@ python3 scripts/generate-docs.py --check --check-examples --actionlint "$(comman
 
 ## Writing rules
 
-These keep the manual readable on GitHub, and cheap to publish later (#179):
+These keep the manual readable both on GitHub and on its site, which `.github/workflows/docs.yml` builds from `docs/user` with mystmd (#179):
 
 - No strikethrough.
 - `${{ … }}` only inside backticks or a code block.
-- Anything outside `docs/` is linked by its absolute GitHub URL: `https://github.com/QuantEcon/actions/blob/main/<file>`, or `/tree/main/<directory>`.
+- Anything outside `docs/user`, `docs/dev` included, is linked by its absolute GitHub URL: `https://github.com/QuantEcon/actions/blob/main/<file>`, or `/tree/main/<directory>`. The site holds `docs/user` alone.
 - File names are unique within `docs/user`.
-- GitHub alerts (`> [!NOTE]`) are allowed.
+- A link to a heading uses the anchor GitHub gives it, as in `[text](composition.md#the-chain)`, and no MyST label, which GitHub would show as text. mystmd gives most headings the same anchor, but not all: "Beside publish.yml" is `beside-publishyml` on GitHub and `beside-publish-yml` on the site. The site's pull request check fails on a link to an anchor that the page lacks on the site, so reword such a heading before linking to it. A link to a page that does not exist gets no warning: the site links to the `.md` file, which it does not serve.
+- GitHub alerts (`> [!NOTE]`) are allowed: the site draws them as callouts.
+- A new page goes in the `toc` of `docs/user/myst.yml` too: a page not listed there is left out of the site.
 - The chapter describes `main` as it is. It carries no dated notes and no history: those are in the CHANGELOG, the issues and git.
 
 ## Skeleton

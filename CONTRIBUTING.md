@@ -297,6 +297,14 @@ finding that is wrong for one command takes a `# shellcheck disable=SC<code> # <
 just before that command; any other actionlint ignore goes in `.github/actionlint.yaml`, limited
 to its file, with the reason.
 
+`docs.yml` checks a pull request that changes `docs/user/**` or itself as well: it builds the
+manual's site with mystmd, and fails on any warning mystmd writes, such as a link to a heading
+that the page lacks on the site. The check is advisory, not required, so it cannot hold up a pull
+request, but fix what it reports. Its `manual-html` artifact is the built site, which
+`python3 -m http.server` serves from the artifact's folder. On each push to `main` the workflow
+deploys the site to https://quantecon.github.io/actions/, and a failed deploy files an issue: see
+[ARCHITECTURE.md](docs/dev/ARCHITECTURE.md#the-manuals-site-dogfoods-two-actions).
+
 ### Breaking Changes
 
 **During 0.x phase (current):**

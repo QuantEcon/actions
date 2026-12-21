@@ -11,8 +11,8 @@ How QuantEcon Actions is built, and why. Using the actions is the [user manual](
 | Two container images | `containers/` | `quantecon` (full) and `quantecon-build` (lean), the environment most lecture builds run in. See [CONTAINERS.md](CONTAINERS.md) |
 | Workflow templates | `templates/` | `cache.yml`, `ci.yml` and `publish.yml`, which each lecture repository copies, `restore.yml`, which puts the site back from a release, and `deploy-release.yml`, which calls the reusable workflow below |
 | A reusable workflow | `.github/workflows/deploy-release.yml` | Deploys one of the repository's releases to GitHub Pages, or an earlier one to roll back, for a lecture repository whose site is built elsewhere and arrives as a release, and, in a job of its own, can mirror the release's notebooks into a companion repository. A lecture repository calls it as `quantecon/actions/.github/workflows/deploy-release.yml@v0`, from the template. Its inputs, secrets and outputs are described in its `on.workflow_call`, and the manual's tables generated from them |
-| The user manual | `docs/user/` | A chapter per action, with input and output tables generated from each `action.yml`, and the guides |
-| This repository's workflows | `.github/workflows/` | The action harness, and the container builds and tests. See [TESTING.md](TESTING.md) |
+| The user manual | `docs/user/` | A chapter per action, with input and output tables generated from each `action.yml`, and the guides. GitHub's copy is the canonical one; `docs.yml` also publishes it as a site, at https://quantecon.github.io/actions/ |
+| This repository's workflows | `.github/workflows/` | The action harness, the container builds and tests, and `docs.yml`, the manual's site. See [TESTING.md](TESTING.md) |
 
 ## How a lecture build fits together
 
@@ -75,6 +75,10 @@ An unattended cache build that fails files an issue, or comments on the open one
 
 Each input's and output's description lives in its `action.yml`, which is what the action itself reports, and a reusable workflow's in its `on.workflow_call`. `scripts/generate-docs.py` copies them into the manual's tables, the manual's action and workflow index and each action's README, and the harness gate fails a pull request whose committed copies differ, whose examples pass an input an action does not declare, or whose action has no chapter. See [CHAPTER-TEMPLATE.md](CHAPTER-TEMPLATE.md).
 
+### The manual's site dogfoods two actions
+
+`docs.yml` builds `docs/user` with mystmd and QuantEcon's manual theme, from `docs/user/myst.yml`, and deploys it to this repository's GitHub Pages on every push to `main`. It runs `./build-lectures` with `engine: mystmd` and `./publish-gh-pages` in `mode: all`, as `main` holds them, in the shape of the book editions' deploy job, so each merge also runs a real mystmd build, a real Pages deploy and its read-back on unreleased code. It has no `paths:` filter for that reason, and a failed run files an issue. It builds and deploys in one job, which holds the Pages permissions while it builds: the manual has no code cells, and the job runs only what `main` holds. On a pull request that changes the manual, its job builds the site without deploying it and fails on any warning mystmd writes, which `--strict` does not. That check is advisory: it is not part of `Action harness: all checks`, since a required check with a `paths:` filter never reports on a pull request outside its paths.
+
 ### Releases
 
 A release is a `vX.Y.Z` tag with a CHANGELOG section; `v0` is moved to each release, and lecture repositories that name `@v0` get it on their next run. A release that changes what an action does is staged first, on the canary repository, before `v0` moves: see [CONTRIBUTING.md](../../CONTRIBUTING.md#staged-releases).
@@ -90,10 +94,10 @@ quantecon/actions/
 │   ├── quantecon/             # Full image: Dockerfile, environment.yml, tests/ (the smoke test)
 │   └── quantecon-build/       # Lean image: Dockerfile, environment.yml
 ├── docs/
-│   ├── user/                  # The user manual: the guides, actions/<action>.md and workflows/<workflow>.md
+│   ├── user/                  # The user manual: the guides, actions/<action>.md, workflows/<workflow>.md, and myst.yml for its site
 │   └── dev/                   # This file, testing, containers, the plan, the GPU image
 ├── tests/                     # Local scratch space; see tests/README.md
 └── .github/
-    ├── workflows/             # The action harness, the container workflows and the reusable deploy-release
+    ├── workflows/             # The action harness, the container workflows, the manual's site and the reusable deploy-release
     └── fixtures/              # The harness's fixtures
 ```
