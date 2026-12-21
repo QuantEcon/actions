@@ -32,7 +32,7 @@ Use it in a job of its own that deploys a pull request's build, as [`ci.yml`](ht
 | A page the site does not have | Netlify's 404, or the site's `404.html` | the site's `404.html`, with a 404 | the site's `404.html`, with a 404; with none, the home page |
 | Repository secrets | `NETLIFY_AUTH_TOKEN`, `NETLIFY_SITE_ID` | `CLOUDFLARE_WORKERS_TOKEN`, for that one Worker, and `CLOUDFLARE_ACCOUNT_ID` | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` |
 | Other inputs it needs | none, and `netlify-site-name` for a placeholder | `worker-name`, `account-subdomain` | `project-name` |
-| CLI, installed each run | `netlify-cli`, which needs Node 22.13 or later | `wrangler`, which needs Node 22.12 or later | `wrangler`, which needs Node 22.12 or later |
+| CLI, installed each run | `netlify-cli`, which needs Node 22.13 or later | `wrangler`, which needs Node 22.19 or later | `wrangler`, which needs Node 22.19 or later |
 | In `ci.yml` | the `deploy` job's preview step | a commented alternative | a commented alternative, marked legacy |
 
 Each deploys the files `build-lectures` built, with no build on the provider's side, and none needs the provider to be linked to the repository. A new Cloudflare preview uses Workers mode; Pages mode is for a repository that previews on Pages already. For what each provider's plans allow, see its pricing page.
