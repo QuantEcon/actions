@@ -21,8 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   any other page keeps the build repository's full history. On a page with history from a
   snapshot, the changelog's two history links are named after their repositories. With
   `history_since` or `history_snapshot` set, a shallow clone, a `history_since` that is not a
-  commit there, or a snapshot that cannot be read gets a warning, which fails a `-W` build. A site
-  that sets none of the three keeps its pages' history as it was. `changelog_max_entries` and
+  commit there, a snapshot that cannot be read, or a `changelog_max_entries` above what the
+  snapshot keeps gets a warning, which fails a `-W` build. A site that sets none of the three
+  keeps its pages' history as it was. `changelog_max_entries` and
   `last_modified_date_format` are now declared theme options, so setting either no longer warns
   "unsupported theme option" and fails a `-W` build. Commit subjects and author names in the
   changelog are now HTML-escaped, so a subject such as `List<int> & <details>` no longer goes into
@@ -37,8 +38,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   1 when it logs a warning, as sphinx-tojupyter has since 0.7.0, so `build-lectures`' own check for
   0.6.0's exit status 0 (#300) does not run there. Its callers see the same result, with the error
   from `jb` itself. #412's rebuild of `quantecon-build` also moved linkify-it-py from 2.2.1 to
-  2.2.2 and mdit-py-plugins from 0.7.0 to 0.8.0, and left `quantecon`'s package list unchanged.
-  `:latest` moved for #409 on 2026-12-16 and for the lean pin on 2026-12-17, before this release.
+  2.2.2 and mdit-py-plugins from 0.7.0 to 0.8.0, and left `quantecon`'s Python package list
+  unchanged. `:latest` moved for #409 on 2026-12-16 and for the lean pin on 2026-12-17, before
+  this release.
 - **`build-lectures`, `build-jupyter-cache`**: the notes that say a `jupyter` build exits 0 on
   warnings now say that sphinx-tojupyter 0.6.0 and earlier do, and that 0.7.0 and later, which
   both images carry, exit 1. `build-jupyter-cache`'s failure issue says so too, when the `jupyter`
