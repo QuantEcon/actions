@@ -27,7 +27,8 @@ Usage:
                                               or an action has no chapter
   python3 scripts/generate-docs.py --check-examples [--actionlint PATH]
 
---check-examples reads every yaml block in docs/user and every workflow in templates/:
+--check-examples reads every yaml block in docs/user, apart from docs/user/_build, and every
+workflow in templates/:
 
   - each yaml block in docs/user must parse;
   - each `uses: quantecon/actions/<action>@<ref>` step may pass only inputs that <action>/action.yml
@@ -445,6 +446,15 @@ def drift(wanted, check):
 # --------------------------------------------------------------------------------------------
 
 
+def manual_pages():
+    """Every Markdown file of the manual, in order. Not those under docs/user/_build, where
+    `myst build` writes the manual's site (docs.yml), the theme's own README among them: a local
+    build would otherwise have their examples checked as the manual's."""
+    if not MANUAL.is_dir():
+        return []
+    return [p for p in sorted(MANUAL.rglob("*.md")) if "_build" not in p.relative_to(MANUAL).parts]
+
+
 def yaml_blocks(path):
     """Yield (fence line, text) for each ```yaml block of a Markdown file."""
     lines = path.read_text(encoding="utf-8").split("\n")
@@ -588,7 +598,7 @@ def check_examples(actions, actionlint, reusable=()):
     steps = 0
 
     sources = [(p, 0, p.read_text(encoding="utf-8")) for p in sorted(TEMPLATES.glob("*.yml"))]
-    for doc in sorted(MANUAL.rglob("*.md")) if MANUAL.is_dir() else []:
+    for doc in manual_pages():
         sources += [(doc, start, text) for start, text in yaml_blocks(doc)]
 
     for path, offset, text in sources:

@@ -103,7 +103,7 @@ Old images are deleted. The newest 10 builds, and every build of the last 90 day
 
 ## On a GPU
 
-The images have no GPU support. GPU builds run on RunsOn self-hosted runners, from a machine image that carries the same marker file and a Conda environment, so `setup-environment` treats it like a container. See [Running on your own host](actions/setup-environment.md#running-on-your-own-host), and [GPU-AMI-SETUP.md](../dev/GPU-AMI-SETUP.md) for how that machine image is built.
+The images have no GPU support. GPU builds run on RunsOn self-hosted runners, from a machine image that carries the same marker file and a Conda environment, so `setup-environment` treats it like a container. See [Running on your own host](actions/setup-environment.md#running-on-your-own-host), and [GPU-AMI-SETUP.md](https://github.com/QuantEcon/actions/blob/main/docs/dev/GPU-AMI-SETUP.md) for how that machine image is built.
 
 ## Troubleshooting
 

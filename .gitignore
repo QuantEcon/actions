@@ -30,6 +30,9 @@ containers/quantecon/tests/*.aux
 containers/quantecon/tests/*.pdf
 containers/quantecon/tests/*.synctex.gz
 
+# The user manual's site, which `myst build` writes in docs/user (docs.yml)
+docs/user/_build/
+
 # Node modules (if testing locally)
 node_modules/
 

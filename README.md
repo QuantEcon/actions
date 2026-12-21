@@ -6,7 +6,7 @@ The actions are built for QuantEcon's lecture repositories, and are on 0.x, wher
 
 ## Documentation
 
-**The [user manual](docs/user/README.md)** covers using the actions. Its [index](docs/user/README.md#actions) lists every action, each has a chapter with every input and output, and a step uses one as `quantecon/actions/<action>@v0`. These guides cover the rest:
+**The [user manual](docs/user/README.md)** covers using the actions. Its [index](docs/user/README.md#actions) lists every action, each has a chapter with every input and output, and a step uses one as `quantecon/actions/<action>@v0`. It is also a site, at [quantecon.github.io/actions](https://quantecon.github.io/actions/), built from `main`. These guides cover the rest:
 
 - [Getting started](docs/user/getting-started.md): setting up a lecture repository with the [workflow templates](templates/), and moving an existing one onto the actions.
 - [How the actions compose](docs/user/composition.md): the chain from the cache build to a preview or publish.

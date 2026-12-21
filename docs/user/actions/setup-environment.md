@@ -176,7 +176,7 @@ The action ends with three collapsed log groups: a summary of the mode and what 
 
 ## Running on your own host
 
-Container mode keys only on the marker file, so a self-hosted runner or a custom machine image can use it. The RunsOn GPU image in [GPU-AMI-SETUP.md](../../dev/GPU-AMI-SETUP.md) is built this way. Such a host needs:
+Container mode keys only on the marker file, so a self-hosted runner or a custom machine image can use it. The RunsOn GPU image in [GPU-AMI-SETUP.md](https://github.com/QuantEcon/actions/blob/main/docs/dev/GPU-AMI-SETUP.md) is built this way. Such a host needs:
 
 1. **The marker file**, `/etc/quantecon-container`: a first line `quantecon-container`, then `key=value` lines. The action prints the file, and names its `image=` value in the summary. For example:
 

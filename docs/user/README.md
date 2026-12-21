@@ -2,6 +2,8 @@
 
 How to use the QuantEcon composite actions and reusable workflows: what each one does, how to set it up, and every input and output.
 
+The manual is in [`docs/user`](https://github.com/QuantEcon/actions/tree/main/docs/user) on GitHub, its canonical copy, and on a site built from `main`, at [quantecon.github.io/actions](https://quantecon.github.io/actions/).
+
 The actions are built for QuantEcon's lecture repositories, and are on 0.x, where a minor release can change what an action does. Using them elsewhere is fine, but unsupported.
 
 > This describes `main`. For the version you pin, open the manual at that tag. Changes not yet released are under `[Unreleased]` in the [CHANGELOG](https://github.com/QuantEcon/actions/blob/main/CHANGELOG.md).
@@ -50,4 +52,4 @@ A job calls a reusable workflow as `quantecon/actions/.github/workflows/<workflo
 
 The [workflow templates](https://github.com/QuantEcon/actions/tree/main/templates) are the standard cache, CI and publish workflows for a lecture repository; [Getting started](getting-started.md) walks through them.
 
-How the project itself is designed, tested and maintained is in the [developer docs](../dev/README.md).
+How the project itself is designed, tested and maintained is in the [developer docs](https://github.com/QuantEcon/actions/blob/main/docs/dev/README.md).
