@@ -279,13 +279,14 @@ runs:
         esac
         exit 1
 
-    # The pinned wrangler refuses to run below Node 22.12.0, its engines
-    # minimum since 4.159.0, and npm ci only warns about it (#340). So the
-    # runner's Node is used only from 22.12 on, compared by major and minor;
-    # below that, with no node, or with a version that cannot be read, the next
-    # step sets up Node 24, which the QuantEcon images carry. dc-node-minimum
-    # in the harness runs the action on a Node either side of the line.
-    - name: Check for Node.js 22.12 or later
+    # wrangler refuses to run below Node 22.19.0 from 4.173.0 (#410), as it
+    # did below 22.12.0 from 4.159.0 (#340), and npm ci only warns about it.
+    # So the runner's Node is used only from 22.19 on, compared by major and
+    # minor; below that, with no node, or with a version that cannot be read,
+    # the next step sets up Node 24, which the QuantEcon images carry.
+    # dc-node-minimum in the harness runs the action on a Node either side of
+    # the line.
+    - name: Check for Node.js 22.19 or later
       id: node
       shell: bash
       run: |
@@ -296,12 +297,12 @@ runs:
         fi
         if [[ "$v" =~ ^v([0-9]+)\.([0-9]+)\.[0-9] ]]; then
           major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]}
-          if [ "$major" -gt 22 ] || { [ "$major" -eq 22 ] && [ "$minor" -ge 12 ]; }; then
+          if [ "$major" -gt 22 ] || { [ "$major" -eq 22 ] && [ "$minor" -ge 19 ]; }; then
             ok=true
           fi
         fi
         echo "ok=$ok" >> "$GITHUB_OUTPUT"
-        [ "$ok" = true ] || echo "Node.js 22.12 or later not found; installing 24"
+        [ "$ok" = true ] || echo "Node.js 22.19 or later not found; installing 24"
 
     - name: Set up Node.js
       if: steps.node.outputs.ok != 'true'

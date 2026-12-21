@@ -137,7 +137,7 @@ updates:
   # wrangler, the second also checking its record of the upload, and
   # preview-cli-install runs `npm ci` from each preview lockfile and checks
   # `--version`. dc-node-minimum runs deploy-cloudflare's wrangler on Node
-  # 22.12, the action's minimum, so a bump that raises wrangler's Node
+  # 22.19, the action's minimum, so a bump that raises wrangler's Node
   # minimum fails there.
   - package-ecosystem: "npm"
     directories:

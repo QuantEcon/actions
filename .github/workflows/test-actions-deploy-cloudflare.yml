@@ -606,7 +606,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # The action installs Node itself only below 22.12; the runner's default
+      # The action installs Node itself only below 22.19; the runner's default
       # may be older, so set it here the way the action would.
       - uses: actions/setup-node@v7
         with:
@@ -656,23 +656,22 @@ jobs:
           echo "✅ wrangler $("$wrangler" --version | tail -1) accepts the generated config for deploy and versions upload"
 
   dc-node-minimum:
-    # The pinned wrangler refuses to run below Node 22.12.0, its engines
-    # minimum since 4.159.0, and npm ci only warns about it. The action uses
-    # the runner's Node from 22.12 on and sets up Node 24 below that, so this
-    # job runs the whole action on a real Node either side of the line, set up
-    # with actions/setup-node, against dc-refuses-mismatch's stand-in for a
-    # public Worker: the check before the deploy passes, and the action gets
-    # as far as wrangler, which then fails on the fake token. The generated
-    # config, written only once `wrangler --version` has run, shows that
-    # wrangler ran, and `node --version` after the action shows which Node it
-    # left on PATH.
+    # wrangler refuses to run below Node 22.19.0 from 4.173.0 (#410), and
+    # npm ci only warns about it. The action uses the runner's Node from 22.19
+    # on and sets up Node 24 below that, so this job runs the whole action on
+    # a real Node either side of the line, set up with actions/setup-node,
+    # against dc-refuses-mismatch's stand-in for a public Worker: the check
+    # before the deploy passes, and the action gets as far as wrangler, which
+    # then fails on the fake token. The generated config, written only once
+    # `wrangler --version` has run, shows that wrangler ran, and
+    # `node --version` after the action shows which Node it left on PATH.
     #
-    # On 22.11.0 the action must set up Node 24: a check of the major version
-    # alone keeps 22.11.0, on which the wrangler #340 pinned refuses to run.
-    # On 22.12.0 it must keep the runner's Node, and wrangler must run on it,
-    # so a wrangler bump that raises its minimum again turns this job red
-    # until the action's check and the docs' minimum move with it.
-    name: 'deploy-cloudflare: on Node 22.11 sets up Node 24 for the pinned wrangler, and on 22.12 keeps it'
+    # On 22.18.0 the action must set up Node 24: a check at 22.12, the line
+    # before #410, keeps 22.18.0, on which wrangler 4.173.0 and later refuse
+    # to run. On 22.19.0 it must keep the runner's Node, and wrangler must run
+    # on it, so a wrangler bump that raises its minimum again turns this job
+    # red until the action's check and the docs' minimum move with it.
+    name: 'deploy-cloudflare: on Node 22.18 sets up Node 24 for the pinned wrangler, and on 22.19 keeps it'
     # A GitHub-hosted runner only, for the stand-in's sake, as in
     # dc-refuses-mismatch.
     runs-on: ubuntu-latest
@@ -706,11 +705,11 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: '22.11.0'
+          node-version: '22.18.0'
           package-manager-cache: false
 
-      - name: On Node 22.11.0 (expected to set up Node 24, reach wrangler, then fail)
-        id: node-22-11
+      - name: On Node 22.18.0 (expected to set up Node 24, reach wrangler, then fail)
+        id: node-22-18
         continue-on-error: true
         uses: ./deploy-cloudflare
         with:
@@ -723,27 +722,27 @@ jobs:
 
       - name: Assert the action set up Node 24, and wrangler ran
         env:
-          OUTCOME: ${{ steps.node-22-11.outcome }}
+          OUTCOME: ${{ steps.node-22-18.outcome }}
         run: |
           set -euo pipefail
           [ "$OUTCOME" = "failure" ] || { echo "::error::outcome: expected [failure] with a fake token, got [$OUTCOME]"; exit 1; }
           v=$(node --version)
           case "$v" in
             v24.*) ;;
-            *) echo "::error::Node is $v after the action, not 24: it did not set up Node 24 on a runner whose Node, 22.11.0, the pinned wrangler refuses"; exit 1 ;;
+            *) echo "::error::Node is $v after the action, not 24: it did not set up Node 24 on a runner whose Node, 22.18.0, is below the 22.19.0 that wrangler 4.173.0 and later need"; exit 1 ;;
           esac
           [ -f "$RUNNER_TEMP/deploy-cloudflare/harness-public.wrangler.jsonc" ] || { echo "::error::the generated config is missing: the action did not get past installing wrangler (see its output above)"; exit 1; }
           # The next case must show its own install.
           rm -rf "$RUNNER_TEMP/deploy-cloudflare"
-          echo "✅ on Node 22.11.0 the action set up Node $v, and the pinned wrangler ran"
+          echo "✅ on Node 22.18.0 the action set up Node $v, and the pinned wrangler ran"
 
       - uses: actions/setup-node@v7
         with:
-          node-version: '22.12.0'
+          node-version: '22.19.0'
           package-manager-cache: false
 
-      - name: On Node 22.12.0 (expected to keep it, reach wrangler, then fail)
-        id: node-22-12
+      - name: On Node 22.19.0 (expected to keep it, reach wrangler, then fail)
+        id: node-22-19
         continue-on-error: true
         uses: ./deploy-cloudflare
         with:
@@ -754,16 +753,16 @@ jobs:
           visibility: 'public'
           build-dir: 'harness-site'
 
-      - name: Assert the action kept Node 22.12.0, and wrangler ran on it
+      - name: Assert the action kept Node 22.19.0, and wrangler ran on it
         env:
-          OUTCOME: ${{ steps.node-22-12.outcome }}
+          OUTCOME: ${{ steps.node-22-19.outcome }}
         run: |
           set -euo pipefail
           [ "$OUTCOME" = "failure" ] || { echo "::error::outcome: expected [failure] with a fake token, got [$OUTCOME]"; exit 1; }
           v=$(node --version)
-          [ "$v" = "v22.12.0" ] || { echo "::error::Node is $v after the action, not v22.12.0: it set up another Node on a runner whose Node meets the pinned wrangler's minimum"; exit 1; }
-          [ -f "$RUNNER_TEMP/deploy-cloudflare/harness-public.wrangler.jsonc" ] || { echo "::error::the generated config is missing: the action did not get past installing wrangler on Node 22.12.0. If wrangler refused to run (see its output above), the pinned wrangler needs a later Node: raise the action's Node check, and the minimum in the docs of deploy-cloudflare, preview-cloudflare and preview-workers, and preview-netlify's comparison table"; exit 1; }
-          echo "✅ on Node 22.12.0 the action kept the runner's Node, and the pinned wrangler ran on it"
+          [ "$v" = "v22.19.0" ] || { echo "::error::Node is $v after the action, not v22.19.0: it set up another Node on a runner whose Node meets the pinned wrangler's minimum"; exit 1; }
+          [ -f "$RUNNER_TEMP/deploy-cloudflare/harness-public.wrangler.jsonc" ] || { echo "::error::the generated config is missing: the action did not get past installing wrangler on Node 22.19.0. If wrangler refused to run (see its output above), the pinned wrangler needs a later Node: raise the action's Node check, and the minimum in the docs of deploy-cloudflare, preview-cloudflare and preview-workers, and preview-netlify's comparison table"; exit 1; }
+          echo "✅ on Node 22.19.0 the action kept the runner's Node, and the pinned wrangler ran on it"
 
       - name: Show the stand-in's requests
         if: always()

@@ -21,6 +21,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   warnings now say that sphinx-tojupyter 0.6.0 and earlier do, and that 0.7.0 and later, which
   both images carry, exit 1. `build-jupyter-cache`'s failure issue says so too, when the `jupyter`
   build failed under `-W` and `--keep-going`. (#397)
+- **`deploy-cloudflare`, `preview-cloudflare`, `preview-workers`**: their minimum Node is now
+  22.19, up from 22.12. wrangler 4.173.0 and later refuse to run below Node 22.19.0, and
+  Dependabot's #410 moves the pinned wrangler from 4.171.0 to 4.173.1. `deploy-cloudflare` now sets
+  up Node 24 when the runner's Node is 22.12 to 22.18, as it already did below 22.12.
+  `preview-cloudflare` and `preview-workers` set up no Node of their own, so a job that runs them
+  outside the QuantEcon images, which carry Node 24, needs Node 22.19 or later. The harness job
+  `dc-node-minimum` now runs `deploy-cloudflare` on Node 22.18.0, where it must set up Node 24,
+  and on 22.19.0, where it must keep the runner's Node and wrangler must run on it. The three
+  actions' chapters and `preview-netlify`'s comparison table give the new minimum. (#PRNUM, #410)
 
 ### Fixed
 - **`deploy-release`**: `verify` now reads the deploy back as `publish-gh-pages`' read-back does.
