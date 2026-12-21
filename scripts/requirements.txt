@@ -1,3 +1,4 @@
-# Python packages for scripts/generate-docs.py, which the harness gate runs.
+# Python packages for the scripts the harness gate runs: generate-docs.py,
+# lint-shell.py and check-harness-needs.py.
 # Dependabot's pip entry keeps this pin current.
 PyYAML==6.0.5
