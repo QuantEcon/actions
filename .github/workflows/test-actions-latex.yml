@@ -927,7 +927,8 @@ jobs:
   # job needs every other job in this file but pdf-check-switch-off-job, which
   # must be skipped and which pdf-check-switch-verify checks, and fails unless
   # each succeeded, which fails its caller. A job added to this file goes in
-  # its needs:.
+  # its needs:, and the gate fails one that is not, unless it is on LEFT_OUT
+  # in scripts/check-harness-needs.py, as pdf-check-switch-off-job is.
   certify:
     name: 'certify: every job in this file succeeded'
     runs-on: ubuntu-latest
