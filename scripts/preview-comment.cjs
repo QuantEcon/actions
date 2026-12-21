@@ -303,6 +303,12 @@ function slugToUrl(slug) {
 // mystmd's are. Every page is taken to exist, as mystmd's build needs. A page
 // whose slug is empty, from a name with none of a-z and 0-9, is counted as
 // mystmd counts it, and has no link, since mystmd writes no page for it.
+// Nor, with folders, has a page whose slug has an empty part, from such a
+// folder's name or its own: mystmd 1.13.0 writes no page of its own there.
+// With its file's part empty, `part/___.md`, the page's link would be its
+// folder, which serves the folder's own page, and with no such page the
+// build fails; with a folder's part empty, `___/a.md` or `part/___/a.md`,
+// the build fails. build-mystmd builds `part/___.md`.
 function mystLinks({ entries, folders }) {
   const key = entry => path.posix.normalize(entry).replace(/\.md$/, '');
   const counts = { index: 1 };
@@ -323,8 +329,7 @@ function mystLinks({ entries, folders }) {
     } else {
       counts[counted] = 1;
     }
-    const url = slugToUrl(slug);
-    if (url && key(entry) !== key(entries[0]) && !links.has(key(entry))) links.set(key(entry), url);
+    if (!slug.split('.').includes('') && key(entry) !== key(entries[0]) && !links.has(key(entry))) links.set(key(entry), slugToUrl(slug));
   }
   return links;
 }

@@ -25,6 +25,7 @@ project:
         - file: part/index.md         # index again, or its folder's own page
         - file: part/intro.md         # the first page's name, which it does not take
         - file: 03_part/notes.md      # a folder's leading number taken off too
+        - file: part/___.md           # no slug again: -2, or with folders part/, part/index.md's page, so no link
 site:
   # The harness puts a pinned copy in _build/templates before the build, so
   # myst fetches nothing.

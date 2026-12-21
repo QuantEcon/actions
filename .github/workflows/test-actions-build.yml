@@ -2184,7 +2184,9 @@ jobs:
       # of mystmd's slug rules, and is built here as it is and with
       # folders: true. On the code before #402 there is no slug to check:
       # the comment linked every page as <page>.html, which a mystmd build
-      # never writes.
+      # never writes. With folders: true, part/___.md's slug has an empty
+      # part, and its folder is part/index.md's page, so it must have no
+      # link; before #402's follow-ups it was linked at part//.
       - name: Copy the slug check's site, as it is and with folders true
         run: |
           set -euo pipefail

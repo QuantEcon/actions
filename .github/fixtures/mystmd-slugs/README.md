@@ -12,7 +12,9 @@ rule against a real build.
 the deploy's change detection does. Each page must be written at the link it is given, as
 `<link>/index.html` in `_build/html`, with its own `Slug check:` line on it, and the build must
 write no page that is not linked: `___.md`, whose name gives no slug, gets neither a page nor a
-link.
+link. With `folders: true`, neither does `part/___.md`, whose slug's own part is empty: its folder,
+`part/`, is `part/index.md`'s page. A folder whose name gives no slug, as `___/a.md` would have,
+fails mystmd 1.13.0's build, so this site has none.
 
 `myst.yml` says beside each page which rule it tests. This README is not in the toc, so it is
 not a page.
