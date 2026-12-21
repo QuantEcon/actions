@@ -226,12 +226,18 @@ function readToc(text) {
 // A myst.yml's table of contents, for toc-file with engine: mystmd (#402):
 // every `file:` entry under `project:`'s `toc:`, in order, its children's
 // included, with what readToc takes off a value but its `.md`, and whether
-// `site:`'s `options:` sets `folders: true`. Null when there is no
-// project.toc. It reads the YAML block form a line at a time, by indentation,
-// as readToc does and for the same reason: so a `file:` under `downloads:`,
-// say, is not taken for a page. Not read, as in readToc: a `pattern:` or
-// `url:` entry, a line commented out, the one-line `[...]` and `{...}` forms,
-// and a toc or option that a myst.yml takes from another by `extends:`.
+// the site sets `folders`, as mystmd 1.13.0 reads it: on when `site:`'s
+// `options:` has a `folders:`, or `site:` has one directly, which mystmd
+// moves into its options, whose value is not one that JavaScript takes for
+// false. mystmd tests `!!options.folders`, so `yes`, `1` and a quoted
+// `'false'` turn folders on, and only false, null, zero, NaN or an empty
+// string leave them off; see yamlTruthy. Null when there is no project.toc.
+// It reads the YAML block form a line at a time, by indentation, as readToc
+// does and for the same reason: so a `file:` under `downloads:`, say, is not
+// taken for a page. Not read, as in readToc: a `pattern:` or `url:` entry, a
+// line commented out, the one-line `[...]` and `{...}` forms, a value's tag
+// or anchor, and a toc or option that a myst.yml takes from another by
+// `extends:`.
 function readMystToc(text) {
   const lines = text.split(/\r?\n/)
     .map(line => ({ indent: line.match(/^ */)[0].length, text: line.trim() }))
@@ -266,8 +272,25 @@ function readMystToc(text) {
   }
   const site = find(0, lines.length, 'site');
   const options = site && find(site.from, site.to, 'options');
-  const folders = options && find(options.from, options.to, 'folders');
-  return { entries, folders: !!folders && /^(true|True|TRUE)$/.test(folders.value) };
+  const folders = [options && find(options.from, options.to, 'folders'), site && find(site.from, site.to, 'folders')];
+  return { entries, folders: folders.some(yamlTruthy) };
+}
+
+// Whether a key that readMystToc's find found has a value JavaScript takes
+// for true, as js-yaml 4, which mystmd 1.13.0 reads its config with, gives
+// it: false for none at all; for an empty value, unless a block mapping or
+// list follows it, which is null; for a quoted empty string; and for YAML's
+// null, false, a zero, as an integer (0, -0, 00, 0x0, 0o0, 0b0) or a float
+// (0.0, .0, 0e5), and .nan. Anything else is true: another number, any
+// other word, such as `yes`, `on` or `no`, and any quoted text, `'false'`
+// among them.
+function yamlTruthy(key) {
+  if (!key) return false;
+  const { value } = key;
+  if (!value) return key.to > key.from;
+  const quoted = value.match(/^(['"])(.*)\1$/);
+  if (quoted) return quoted[2] !== '';
+  return !/^(~|null|Null|NULL|false|False|FALSE|[-+]?(0b0+|0o0+|0x0+)|[-+]?0+(\.0*)?([eE][-+]?[0-9]+)?|\.0+([eE][-+]?[0-9]+)?|\.(nan|NaN|NAN))$/.test(value);
 }
 
 // mystmd's slug for a page, as mystmd 1.13.0 works it out (#402): myst-cli's
