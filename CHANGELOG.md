@@ -7,8 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-21
+
 ### Changed
 
+- **Container images**: both images move quantecon-book-theme from 0.22.2 to 0.23.1, through
+  Dependabot's bump. The theme gains three options, all off by default, for a site whose pages
+  moved from another repository, so that a page's "Last changed" date and changelog show its
+  history in both: `history_since`, a commit in the build repository, after which its history is
+  read; `history_snapshot`, a snapshot file of the earlier repository's history, which adds its
+  commits and an "earlier history" link; and `history_path_map`, for pages the build copies into
+  place. With a snapshot set, `history_since` applies only to the pages the snapshot covers, and
+  any other page keeps the build repository's full history. On a page with history from a
+  snapshot, the changelog's two history links are named after their repositories. With
+  `history_since` or `history_snapshot` set, a shallow clone, a `history_since` that is not a
+  commit there, a snapshot that cannot be read, or a `changelog_max_entries` above what the
+  snapshot keeps gets a warning, which fails a `-W` build. A site that sets none of the three
+  keeps its pages' history as it was. `changelog_max_entries` and
+  `last_modified_date_format` are now declared theme options, so setting either no longer warns
+  "unsupported theme option" and fails a `-W` build. Commit subjects and author names in the
+  changelog are now HTML-escaped, so a subject such as `List<int> & <details>` no longer goes into
+  the page as markup. #408's rebuild of `quantecon-build` also moved certifi from 2026.10.23 to
+  2026.11.20 and linkify-it-py from 2.2.0 to 2.2.1. `:latest` moved on 2026-12-16, before this
+  release. (#408)
 - **Container images**: both images now pin `sphinx-tojupyter==1.0.1`, which brings them level
   again after #385. `quantecon` moved from 0.6.0 to 1.0.1 through Dependabot's bump, and no longer
   installs the nine packages that 0.6.0 required, `nbdime`, `lark` and `colorama` among them
@@ -16,20 +37,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rebuild cannot move it (#397). In both images a `jupyter` build under `-W --keep-going` now exits
   1 when it logs a warning, as sphinx-tojupyter has since 0.7.0, so `build-lectures`' own check for
   0.6.0's exit status 0 (#300) does not run there. Its callers see the same result, with the error
-  from `jb` itself. `:latest` moved for #409 on 2026-12-16, before this release.
+  from `jb` itself. #412's rebuild of `quantecon-build` also moved linkify-it-py from 2.2.1 to
+  2.2.2 and mdit-py-plugins from 0.7.0 to 0.8.0, and left `quantecon`'s Python package list
+  unchanged. `:latest` moved for #409 on 2026-12-16 and for the lean pin on 2026-12-17, before
+  this release.
 - **`build-lectures`, `build-jupyter-cache`**: the notes that say a `jupyter` build exits 0 on
   warnings now say that sphinx-tojupyter 0.6.0 and earlier do, and that 0.7.0 and later, which
   both images carry, exit 1. `build-jupyter-cache`'s failure issue says so too, when the `jupyter`
   build failed under `-W` and `--keep-going`. (#397)
 - **`deploy-cloudflare`, `preview-cloudflare`, `preview-workers`**: their minimum Node is now
   22.19, up from 22.12. wrangler 4.173.0 and later refuse to run below Node 22.19.0, and
-  Dependabot's #410 moves the pinned wrangler from 4.171.0 to 4.173.1. `deploy-cloudflare` now sets
+  Dependabot's #420 moves the pinned wrangler from 4.171.0 to 4.176.0. `deploy-cloudflare` now sets
   up Node 24 when the runner's Node is 22.12 to 22.18, as it already did below 22.12.
   `preview-cloudflare` and `preview-workers` set up no Node of their own, so a job that runs them
   outside the QuantEcon images, which carry Node 24, needs Node 22.19 or later. The harness job
   `dc-node-minimum` now runs `deploy-cloudflare` on Node 22.18.0, where it must set up Node 24,
   and on 22.19.0, where it must keep the runner's Node and wrangler must run on it. The three
-  actions' chapters and `preview-netlify`'s comparison table give the new minimum. (#418, #410)
+  actions' chapters and `preview-netlify`'s comparison table give the new minimum. (#418, #420)
+- **`preview-netlify`, `preview-cloudflare`, `preview-workers`, `deploy-cloudflare`**: through
+  Dependabot's lockfile bumps, `preview-cloudflare`, `preview-workers` and `deploy-cloudflare` pin
+  wrangler 4.176.0, up from 4.171.0, and `preview-netlify` pins netlify-cli 27.31.0, up from
+  27.23.0. wrangler 4.176.0 needs Node 22.19, the minimum the entry above gives, and netlify-cli's
+  minimum stays at 22.13, as their lockfiles' `engines` say. The harness installs each from its
+  lockfile and runs it. (#420)
+- **`publish-gh-pages`**: `softprops/action-gh-release`, which attaches the release assets, moves
+  from 3.0.5 to 3.0.6, through Dependabot's bump. 3.0.6 is a maintenance release, and its own
+  source is unchanged: its bundle now carries `glob` 15.0.0, up from 14.0.6, which matches the
+  paths in its `files` input to the files on disk. This action passes it a fixed list of three
+  named files, the archive, its checksum and the manifest. (#421)
 - **`preview-netlify`, `preview-cloudflare`, `preview-workers`**: four follow-ups to change
   detection and the `engine` input. `lectures-dir: .` names the repository root, in the deploy's
   change detection and the placeholder's: every `.md` in the repository counts by the same rules,
