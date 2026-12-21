@@ -58,13 +58,15 @@ inputs:
       decides each changed lecture's link in the comment: `jb1`, the default, Jupyter Book 1,
       links the page as `<page>.html`; `mystmd` links it at the slug mystmd gives the page, as
       `<slug>/`, and reads `toc-file` as mystmd reads the site's `myst.yml`, or its `_toc.yml`.
-      Without `toc-file`, a mystmd slug
-      is the file name's alone, which is not the page's when the site sets `folders: true`, or
-      when an earlier page's name gives the same slug: name the site's `myst.yml` in `toc-file`
-      for those. A page whose slug is empty, from a name with none of `a-z` and `0-9`, gets no
-      link, since mystmd writes no page for it; nor, without `toc-file`, does a file whose name
-      gives `index`, which mystmd keeps for the site's first page, at its root. Empty means
-      `jb1`. Any other value fails the job, on every event.
+      Without `toc-file`, a mystmd slug is the file name's alone, which is not the page's when
+      the site sets `folders: true`, or when an earlier page's name gives the same slug: name the
+      site's `myst.yml` in `toc-file` for those. A page whose slug is empty, from a name with none
+      of `a-z` and `0-9`, gets no link, since mystmd writes no page for it; nor, without
+      `toc-file`, does a file whose name gives `index`, which mystmd keeps for the site's first
+      page, at its root. Without `toc-file` the action cannot tell which page is first, so a
+      first page named other than `intro.md` or `index.md`, such as `about.md`, gets a link at
+      its slug, where mystmd serves nothing: give such a site a `toc-file`. Empty means `jb1`.
+      Any other value fails the job, on every event.
     required: false
     default: 'jb1'
   toc-file:
