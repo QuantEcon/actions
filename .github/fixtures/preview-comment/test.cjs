@@ -1260,6 +1260,40 @@ async function main() {
     });
   }
 
+  // lectures-dir: '.' (#402), the repository root, whose files' paths have no
+  // `./`: every .md counts, by the rules of the lectures-dir cases above, as
+  // preview-change-detection's root case lists them. A file whose path
+  // starts with _, and intro.md at the root, are left out; sub/_c.md is not.
+  const ROOT_FILES = ['README.md', '_drafts/x.md', '_toc.yml', 'a.md', 'intro.md', 'new.md', 'notes.txt', 'sub/_c.md', 'sub/b.md']
+    .map(filename => ({ filename, status: filename === 'new.md' ? 'added' : 'modified' }));
+  const ROOT_LISTED = ['README.md', 'a.md', 'new.md', 'sub/_c.md', 'sub/b.md'];
+  const rootCases = [
+    { name: "the placeholder's, with _toc.yml at the root", golden: 'netlify-pending', env: { LECTURES_DIR: '.' },
+      api: { files: ROOT_FILES, contents: ['_toc.yml'] }, asked: ['getContent _toc.yml'],
+      want: ROOT_LISTED.map(f => `${f.split('/').pop().replace('.md', '')} ${NETLIFY_URL}/${f.replace('.md', '')}.html`) },
+    { name: "the deploy's, as change detection hands it the files, with _toc.yml at the root", golden: 'netlify-lectures',
+      env: { LECTURES_DIR: '.', CHANGED_FILES: ROOT_LISTED.join('\n'), STRIP_LECTURES_DIR: 'true' },
+      want: ROOT_LISTED.map(f => `${f.split('/').pop().replace('.md', '')} ${NETLIFY_URL}/${f.replace('.md', '')}.html`) },
+    { name: "the placeholder's, with engine: mystmd", golden: 'workers-pending-mystmd', env: { LECTURES_DIR: '.' },
+      api: { files: ROOT_FILES }, asked: [],
+      want: [`README ${WORKERS_URL}/readme/`, `a ${WORKERS_URL}/a/`, `new ${WORKERS_URL}/new/`, `_c ${WORKERS_URL}/c/`, `b ${WORKERS_URL}/b/`] },
+  ];
+  for (const t of rootCases) {
+    await check(`with lectures-dir '.', ${t.name}: lists every .md in the repository by lectures-dir's rules, and links each`, async () => {
+      const g = golden(t.golden);
+      const result = await runSteps(steps, g.action, { ...g.env, ...t.env }, [], t.api || g.api);
+      const w = oneWrite(result);
+      const links = linksOf(w.body);
+      if (links.join('\n') !== t.want.join('\n')) throw new Error(`linked [${links.join(', ')}], not [${t.want.join(', ')}]`);
+      if (t.asked) {
+        const listed = result.log.filter(l => l.startsWith('info: ✓ Changed: ')).map(l => l.slice('info: ✓ Changed: '.length));
+        if (listed.join('\n') !== ROOT_LISTED.join('\n')) throw new Error(`listed [${listed.join(', ')}], not [${ROOT_LISTED.join(', ')}]`);
+        const asked = result.calls.filter(c => c.startsWith('getContent')).map(c => c.replace(/@.*$/, ''));
+        if (asked.join('\n') !== t.asked.join('\n')) throw new Error(`asked for [${asked.join(', ')}], not [${t.asked.join(', ')}]`);
+      }
+    });
+  }
+
   // The myst.yml reader, and the slugs from its toc, on their own, for what
   // the fixtures above do not reach. build-mystmd checks the slugs against
   // the pages a real mystmd build writes.
@@ -1379,7 +1413,7 @@ async function main() {
 
   const want = 3 + CHECKS.length + GOLDEN.length + WORKERS.length + PENDING.length + 3
     + KEYED.length + KEYED_PENDING.length + 2 + tocProblems.length + 1 + readerCases.length + 1 + selectCases.length + 1
-    + jb1.length + MYSTMD.length + MYSTMD_PENDING.length + 5 + linkCases.length + mystReaderCases.length + slugCases.length
+    + jb1.length + MYSTMD.length + MYSTMD_PENDING.length + 5 + linkCases.length + rootCases.length + mystReaderCases.length + slugCases.length
     + lookup.length + 3;
   if (n !== want) {
     console.log(`::error::expected ${want} cases, ran ${n}`);

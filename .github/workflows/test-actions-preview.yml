@@ -246,7 +246,8 @@ jobs:
     #   - every git failure a ::warning:: with git's own message, and never a
     #     failed step (finding L4 of the 2026-10-06 review);
     #   - with toc-file, only what the toc names, as the placeholder lists it
-    #     (#336), and with engine: mystmd each at its page's slug (#402): the
+    #     (#336), and with engine: mystmd each at its page's slug (#402), and
+    #     with lectures-dir '.' the repository root's lectures (#402): the
     #     second step.
     name: 'preview-*: change detection lists only what the pull request changed'
     runs-on: ubuntu-latest
@@ -441,7 +442,9 @@ jobs:
       # mystmd lists from dp's myst.yml what the placeholder lists,
       # dp-mystmd.tsv, each at its page's slug, and the same from dp's
       # _toc.yml, read as mystmd reads one; lists by lectures-dir's rules
-      # without a toc; and warns at a myst.yml with no project.toc.
+      # without a toc; and warns at a myst.yml with no project.toc. And
+      # lectures-dir '.' lists every .md of the repository root by
+      # lectures-dir's rules, as the placeholder does.
       - name: Run the script with toc-file against the fixture pull request
         run: |
           set -euo pipefail
@@ -502,16 +505,17 @@ jobs:
           }
 
           # detect NAME TOC [PATH] [ENGINE]: run the script as the actions
-          # do, with TOC_FILE=TOC and, if given, PATH and ENGINE, which is
-          # otherwise not set. The log is echoed between stop-commands, so
-          # the warnings these cases expect are not raised as annotations on
-          # this job. NAME.files holds changed-files and changed-pages side
-          # by side, as <site>.tsv does.
+          # do, with TOC_FILE=TOC, LECTURES_DIR=$lectures and, if given, PATH
+          # and ENGINE, which is otherwise not set. The log is echoed between
+          # stop-commands, so the warnings these cases expect are not raised
+          # as annotations on this job. NAME.files holds changed-files and
+          # changed-pages side by side, as <site>.tsv does.
+          lectures=lectures
           detect() {
             local status=0 token="detect-$RANDOM$RANDOM$RANDOM" out="$work/$1.out" engine=()
             [ -z "${4:-}" ] || engine=("ENGINE=$4")
             : > "$out"
-            GITHUB_OUTPUT="$out" BASE_SHA="$BASE" HEAD_SHA="$HEAD_SHA" LECTURES_DIR=lectures TOC_FILE="$2" PATH="${3:-$PATH}" \
+            GITHUB_OUTPUT="$out" BASE_SHA="$BASE" HEAD_SHA="$HEAD_SHA" LECTURES_DIR="$lectures" TOC_FILE="$2" PATH="${3:-$PATH}" \
               env ${engine[@]+"${engine[@]}"} bash "$script" > "$work/$1.log" 2>&1 || status=$?
             echo "::stop-commands::$token"
             sed 's/^/    /' "$work/$1.log"
@@ -639,8 +643,40 @@ jobs:
           expect_no_warning noslug-mystmd
           echo "::endgroup::"
 
+          # lectures-dir: '.' is the repository root, whose paths in git have
+          # no ./: every .md counts, by the same rules as in a directory, so
+          # _drafts/x.md and intro.md are left out and sub/_c.md is not. The
+          # preview-comment job's placeholder lists the same from the API. A
+          # _toc.yml at the root is in lectures-dir, so jb1 strips it, which
+          # changes no path. On the code before, . matched nothing.
+          echo "::group::root: lectures-dir '.', the repository root"
+          mkdir -p "$work/root/_drafts" "$work/root/sub"
+          cd "$work/root"
+          git init -q -b main .
+          for f in intro a README _drafts/x sub/b sub/_c; do echo "# $f" > "$f.md"; done
+          echo "notes" > notes.txt
+          printf 'root: intro\nchapters:\n- file: a\n' > _toc.yml
+          git add -A && git commit -qm base
+          BASE=$(git rev-parse HEAD)
+          for f in intro.md a.md README.md _drafts/x.md sub/b.md sub/_c.md notes.txt _toc.yml; do echo "an edit" >> "$f"; done
+          echo "# new" > new.md
+          git add -A && git commit -qm "the pull request"
+          HEAD_SHA=$(git rev-parse HEAD)
+          printf '%s\n' README.md a.md new.md sub/_c.md sub/b.md > "$work/root.want"
+          lectures=.
+          detect root ''
+          expect root "$work/root.want"
+          expect_no_warning root
+          grep -qx 'strip-lectures-dir=true' "$work/root.out" \
+            || fail "root: strip-lectures-dir is not true, though _toc.yml is at the root, in lectures-dir ."
+          detect root-mystmd '' '' mystmd
+          expect root-mystmd "$work/root.want"
+          expect_no_warning root-mystmd
+          lectures=lectures
+          echo "::endgroup::"
+
           [ "$bad" -eq 0 ] || exit 1
-          echo "✅ with toc-file, change detection lists what each site's toc names, as the placeholder does, and warns when it cannot read the toc; engine: jb1 changes nothing, and engine: mystmd lists each page at its slug"
+          echo "✅ with toc-file, change detection lists what each site's toc names, as the placeholder does, and warns when it cannot read the toc; engine: jb1 changes nothing, and engine: mystmd lists each page at its slug; lectures-dir . lists the repository root's lectures"
 
   preview-decide:
     # #227, #193: scripts/preview-decide.sh is the one decision both preview

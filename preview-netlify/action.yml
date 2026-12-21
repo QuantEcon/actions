@@ -30,8 +30,10 @@ inputs:
     description: >-
       The directory of lecture `.md` files that change detection looks in, as a path from the
       repository root such as `lectures`, with no `./` or trailing slash: each lecture the pull
-      request added or modified gets a link in the comment, and is listed in `changed-files`. Empty
-      turns change detection off, and the comment gives only the preview URL.
+      request added or modified gets a link in the comment, and is listed in `changed-files`. `.`
+      is the repository root, where every `.md` counts by the same rules, a `README.md` among
+      them, so a site whose pages are there is best given a `toc-file` too. Empty turns change
+      detection off, and the comment gives only the preview URL.
     required: false
     default: 'lectures'
   engine:

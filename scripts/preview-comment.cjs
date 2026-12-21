@@ -66,6 +66,13 @@ const KEY_MAX = 28;
 // for build-lectures.
 const ENGINES = ['jb1', 'mystmd'];
 
+// What the path of a file in lectures-dir starts with, in git's and the
+// API's paths: `<lectures-dir>/`, or nothing for `.`, the repository root,
+// since those paths have no `./`.
+function dirPrefix(lecturesDir) {
+  return lecturesDir === '.' ? '' : `${lecturesDir}/`;
+}
+
 // The comment's first line. GitHub does not render it, and the action finds
 // its comment again by it. A comment-key makes it the key's own, so several
 // previews on one provider each keep a comment on the pull request.
@@ -97,7 +104,8 @@ function jb1Links({ deployUrl, changedFiles, changedPages, lecturesDir, tocFile,
       // If _toc.yml is in lectures-dir, strip the dir (JB builds relative to it)
       // If _toc.yml is at root, keep the dir (JB preserves structure)
       if (stripLecturesDir) {
-        return cleanFile.replace(`${lecturesDir}/`, '').replace('.md', '');
+        const prefix = dirPrefix(lecturesDir);
+        return (cleanFile.startsWith(prefix) ? cleanFile.slice(prefix.length) : cleanFile).replace('.md', '');
       }
       return cleanFile.replace('.md', '');
     });
@@ -407,7 +415,7 @@ function tocSelect(files, { lecturesDir, tocFile, text, engine = 'jb1' }) {
     if (!file.endsWith('.md')) continue;
     let prefix;
     if (file.startsWith(tocPrefix)) prefix = tocPrefix;
-    else if (file.startsWith(`${lecturesDir}/`)) prefix = `${lecturesDir}/`;
+    else if (file.startsWith(dirPrefix(lecturesDir))) prefix = dirPrefix(lecturesDir);
     else continue;
     const page = file.slice(prefix.length, -'.md'.length);
     if (links.has(page)) found.push({ file, page: links.get(page) });
@@ -422,7 +430,8 @@ function tocSelect(files, { lecturesDir, tocFile, text, engine = 'jb1' }) {
 // path; a removed one is not listed; nor is <lectures-dir>/intro.md, nor a
 // path whose first part under lectures-dir starts with `_`, such as
 // <lectures-dir>/_static/notes.md. Only that first part counts, as in the
-// script: <lectures-dir>/sub/_draft.md is listed. `strip` says whether
+// script: <lectures-dir>/sub/_draft.md is listed. lectures-dir `.` is the
+// repository root, where every `.md` counts by these rules. `strip` says whether
 // _toc.yml is in lectures-dir at the pull request's head, as the script's
 // strip-lectures-dir does; with engine: mystmd it is not looked for, since a
 // mystmd page's link does not depend on it. With toc-file, the toc is read at
@@ -467,20 +476,21 @@ async function changedLectures({ github, core, owner, repo, pullNumber, commitSh
     for (const f of found) core.info(`✓ Changed: ${f.file}`);
     return { files: found.map(f => f.file), pages: found.map(f => f.page), strip: false };
   }
+  const prefix = dirPrefix(lecturesDir);
   const files = changed
-    .filter(f => f.startsWith(`${lecturesDir}/`) && f.endsWith('.md')
-      && !f.startsWith(`${lecturesDir}/_`) && f !== `${lecturesDir}/intro.md`);
+    .filter(f => f.startsWith(prefix) && f.endsWith('.md')
+      && !f.startsWith(`${prefix}_`) && f !== `${prefix}intro.md`);
   if (engine === 'mystmd') {
     for (const f of files) core.info(`✓ Changed: ${f}`);
     return { files, pages: [], strip: false };
   }
   let strip;
   try {
-    await github.rest.repos.getContent({ owner, repo, path: `${lecturesDir}/_toc.yml`, ref: commitSha });
+    await github.rest.repos.getContent({ owner, repo, path: `${prefix}_toc.yml`, ref: commitSha });
     strip = true;
   } catch (e) {
     if (e.status !== 404) {
-      core.warning(`Could not look for ${lecturesDir}/_toc.yml, so no changed lectures are listed: ${e.message}`);
+      core.warning(`Could not look for ${prefix}_toc.yml, so no changed lectures are listed: ${e.message}`);
       return none;
     }
     strip = false;
