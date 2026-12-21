@@ -252,7 +252,7 @@ A site that `build-lectures` builds with `engine: mystmd` gives its preview step
     toc-file: lectures/myst.yml
 ```
 
-`engine` works the same way in Pages mode.
+`engine` works the same way in Pages mode. mystmd writes no `404.html`, so in Workers mode a preview of a mystmd site answers a page it does not have with a plain 404, as step 6 of [Behaviour](#behaviour) says of any site without one.
 
 ### In the templates
 
@@ -339,7 +339,7 @@ The Workers token from [step 4](#setting-up-a-cloudflare-worker) can upload vers
 
 **`wrangler wrote no record of the upload`, in a warning.** The upload succeeded, but the pinned wrangler wrote no `version-upload` record of it, which would mean it has changed what it writes. `deploy-url` is then built from the inputs unchecked, and `deployment-url` is empty. It is a bug in the action: report it at [QuantEcon/actions](https://github.com/QuantEcon/actions/issues), with the warning and the Upload Output group.
 
-**The preview URL answers 404.** A new alias can take a few seconds to appear; if the 404 lasts, check that `build-dir` holds an `index.html`. Before a pull request's first deploy, the placeholder's links answer 404 too. A page the site does not have answers 404 with the site's `404.html`, by design.
+**The preview URL answers 404.** A new alias can take a few seconds to appear; if the 404 lasts, check that `build-dir` holds an `index.html`. Before a pull request's first deploy, the placeholder's links answer 404 too. A page the site does not have answers 404 with the site's `404.html`, by design, or, for a site with none, such as any mystmd site, with a plain 404.
 
 **`Resource not accessible by integration`, when commenting.** The job lacks `pull-requests: write`.
 
