@@ -29,7 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   outside the QuantEcon images, which carry Node 24, needs Node 22.19 or later. The harness job
   `dc-node-minimum` now runs `deploy-cloudflare` on Node 22.18.0, where it must set up Node 24,
   and on 22.19.0, where it must keep the runner's Node and wrangler must run on it. The three
-  actions' chapters and `preview-netlify`'s comparison table give the new minimum. (#PRNUM, #410)
+  actions' chapters and `preview-netlify`'s comparison table give the new minimum. (#418, #410)
 
 ### Fixed
 - **`deploy-release`**: `verify` now reads the deploy back as `publish-gh-pages`' read-back does.
