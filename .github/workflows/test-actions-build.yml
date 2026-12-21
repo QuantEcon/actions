@@ -1334,8 +1334,12 @@ jobs:
     # The fixture is mini-lectures with the jupyter builder added: this job's
     # copy of the environment file lists sphinx-tojupyter, which
     # setup-environment installs over env-seed's environment after the
-    # fallback restore, and its _config.yml loads the extension. Four builds
-    # on one _build:
+    # fallback restore, and its _config.yml loads the extension. It pins
+    # 0.6.0, the version this check is for: from 0.7.0, which both images
+    # carry, jb exits 1 itself and the check never runs, so an unpinned
+    # install would pass this job without it. Callers still build with 0.6.0
+    # (test-lecture-theme-sphinx pins it), so the check stays tested (#397).
+    # Four builds on one _build:
     # - a clean one passes, so the check finds no warning in a build's
     #   ordinary stderr;
     # - broken.md, whose cell raises and has one after it, fails the build
@@ -1361,7 +1365,7 @@ jobs:
             || { echo "::error::fixture setup failed — the pip list is no longer environment.yml's last block"; exit 1; }
           [ "$(grep -E '^[^ #]' harness/lectures/_config.yml | tail -n 1)" = "sphinx:" ] \
             || { echo "::error::fixture setup failed — sphinx: is no longer _config.yml's last block"; exit 1; }
-          printf '    - sphinx-tojupyter\n' >> harness/environment.yml
+          printf '    - sphinx-tojupyter==0.6.0\n' >> harness/environment.yml
           printf '\n# harness-salt: %s-book\n' "$SALT" >> harness/environment.yml
           printf '%% harness salt: %s-book\n' "$SALT" > harness/lectures/salt.md
           printf '  extra_extensions: [sphinx_tojupyter]\n' >> harness/lectures/_config.yml
@@ -1478,8 +1482,10 @@ jobs:
     #   finds nothing in the fixture itself;
     # - html with badref.md fails under -W with nitpick on, and passes with
     #   it off;
-    # - jupyter likewise: jb build exits 0 there, and #300's check fails the
-    #   step on the warning -n adds, so -n and that check work together;
+    # - jupyter likewise: with sphinx-tojupyter 0.6.0, pinned as in
+    #   build-jupyter-warning-guard, jb build exits 0 there, and #300's check
+    #   fails the step on the warning -n adds, so -n and that check work
+    #   together;
     # - an invalid nitpick fails before the build.
     # The environment file is build-jupyter-warning-guard's, for
     # sphinx-tojupyter, so the two jobs share a conda cache key.
@@ -1500,7 +1506,7 @@ jobs:
             || { echo "::error::fixture setup failed — the pip list is no longer environment.yml's last block"; exit 1; }
           [ "$(grep -E '^[^ #]' harness/lectures/_config.yml | tail -n 1)" = "sphinx:" ] \
             || { echo "::error::fixture setup failed — sphinx: is no longer _config.yml's last block"; exit 1; }
-          printf '    - sphinx-tojupyter\n' >> harness/environment.yml
+          printf '    - sphinx-tojupyter==0.6.0\n' >> harness/environment.yml
           printf '\n# harness-salt: %s-book\n' "$SALT" >> harness/environment.yml
           printf '%% harness salt: %s-book\n' "$SALT" > harness/lectures/salt.md
           printf '  extra_extensions: [sphinx_tojupyter]\n' >> harness/lectures/_config.yml
