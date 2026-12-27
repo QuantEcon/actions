@@ -38,7 +38,7 @@ ci.yml:
     value: jade-tarsier-d98a19
     why: The canary's Netlify site.
   - path: jobs.placeholder.steps[Post the preview comment (Cloudflare Pages)]
-    why: Both previews, since the canary is the only real preview-cloudflare consumer.
+    why: preview-cloudflare's Pages mode beside Netlify, so that each kind of preview runs here.
   - path: jobs.placeholder.steps[Post the preview comment (Cloudflare Workers)]
     why: preview-cloudflare's Workers mode beside its Pages mode, until QuantEcon/lectures moves its previews to Workers (#402).
   - path: jobs.build.container.image
@@ -56,12 +56,12 @@ ci.yml:
     value: '${{ env.DISPATCH_ALIAS }}'
     why: Off a pull request, the Netlify preview deploys to dispatch-canary.
   - path: jobs.deploy.steps[Deploy PR preview (Cloudflare Pages)]
-    why: Both previews, with the canary's project and secret names and its own id.
+    why: preview-cloudflare's Pages mode beside Netlify, with the canary's project and secret names and its own id.
   - path: jobs.deploy.steps[Deploy PR preview (Cloudflare Workers)]
     why: preview-cloudflare's Workers mode beside its Pages mode, with the canary's Worker, secret names and its own id, until QuantEcon/lectures moves its previews to Workers (#402).
-  - path: jobs.deploy.steps[Check both previews serve this build]
+  - path: jobs.deploy.steps[Check each preview serves this build]
     why: Off a pull request, each preview must report deployed and serve the build's marker, by content.
-  - path: jobs.deploy.steps[Check both previews serve this build].if
+  - path: jobs.deploy.steps[Check each preview serves this build].if
     value: "github.event_name != 'pull_request'"
     why: A pull request's previews are checked by whoever opened it, and one by Dependabot deploys nothing.
   - path: jobs.pdf-check.container.image
