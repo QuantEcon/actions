@@ -24,7 +24,7 @@ Each [`Build QuantEcon Containers`](https://github.com/QuantEcon/actions/actions
 Both images hold:
 
 - **Ubuntu 24.04**, the base, pinned by digest.
-- **TeX Live** from Ubuntu's packages: `texlive-latex-recommended`, `texlive-latex-extra`, `texlive-fonts-recommended`, `texlive-fonts-extra` and `texlive-xetex`, with `latexmk`, `xindy`, `dvipng`, `ghostscript` and `cm-super`, and the FreeFont and DejaVu fonts set up for XeLaTeX. The full image adds `texlive-luatex`, and the lean image adds `graphviz`.
+- **TeX Live** from Ubuntu's packages: `texlive-latex-recommended`, `texlive-latex-extra`, `texlive-fonts-recommended`, `texlive-fonts-extra` and `texlive-xetex`, with `latexmk`, `xindy`, `dvipng`, `ghostscript` and `cm-super`, and the FreeFont and DejaVu fonts set up for XeLaTeX. Latin Modern (`lmodern`) is there for LaTeX templates that load it, and Open Sans for plotly's exported figures. The full image adds `texlive-luatex`, and the lean image adds `graphviz`.
 - **Miniconda**, and a Conda environment named `quantecon`, with Python 3.13, first on `PATH`. A step's `python` is that environment's.
 - **Jupyter Book 1** with the extensions the lectures use: `quantecon-book-theme`, `sphinx-tojupyter`, `sphinxext-rediraffe`, `sphinx-exercise`, `sphinx-proof`, `sphinxcontrib-youtube`, `sphinx-togglebutton` and `sphinx-reredirects`, with `quantecon-book-networks`, and `kaleido` 1.x for plotly's static image export.
 - **Node 24**, outside Conda and ahead of it on `PATH`, for the deploy tools the preview actions install.

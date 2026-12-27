@@ -14,7 +14,9 @@
 # (containers/*/Dockerfile in QuantEcon/actions), without the full image's
 # texlive-luatex: the lean image runs its pdflatex builds without it. The
 # images also install fonts-freefont-ttf and fonts-dejavu for PDF builds; add
-# them here if your build uses those fonts. make is listed because
+# them here if your build uses those fonts. Two more fonts the images hold,
+# fonts-open-sans and lmodern, need no line here: the packages below recommend
+# them, and setup-latex installs what they recommend. make is listed because
 # jupyter-book's pdflatex builder runs `make all-pdf` in the LaTeX output
 # directory. To pin versions (package=version), see
 # scripts/check-latex-versions.sh in QuantEcon/actions.

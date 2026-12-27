@@ -34,6 +34,13 @@ RUN apt-get update && \
         # Fonts for PDF builds (same as full container for consistency)
         fonts-dejavu \
         fonts-freefont-ttf \
+        # Two fonts that --no-install-recommends leaves out: Open Sans, plotly's
+        # default font, which texlive-fonts-extra recommends (#349), and Latin
+        # Modern, which texlive-base recommends and mystmd's plain_latex_book
+        # template loads (#353). The full image has lmodern already, as a
+        # dependency of texlive-luatex.
+        fonts-open-sans \
+        lmodern \
         fontconfig \
         # Graphviz for network diagrams
         graphviz \
@@ -106,7 +113,7 @@ ENV CONDA_DEFAULT_ENV=quantecon
 
 # Node.js 24 LTS, for the Node tools the actions install into this image at run
 # time: preview-netlify's netlify-cli (needs node >=22.13) and preview-cloudflare's
-# wrangler (needs node >=22.12). Installed from nodejs.org, pinned by
+# wrangler (needs node >=22.19). Installed from nodejs.org, pinned by
 # version and SHA256 like Miniconda above, and deliberately NOT from conda: every
 # jupyterlab build below 4.6 on the defaults channel, including the one the
 # Anaconda 2026.07 baseline pins, constrains nodejs to 20.x, so a conda nodejs

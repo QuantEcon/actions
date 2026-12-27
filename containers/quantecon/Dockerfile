@@ -35,6 +35,9 @@ RUN apt-get update && \
         fonts-freefont-ttf \
         # DejaVu fonts for XeLaTeX
         fonts-dejavu \
+        # Open Sans, plotly's default font (#349): texlive-fonts-extra only
+        # recommends it, so --no-install-recommends leaves it out
+        fonts-open-sans \
         fontconfig \
         # Libraries for the Chrome below, which kaleido drives for Plotly's
         # static image export
@@ -72,7 +75,7 @@ RUN cd /usr/share/fonts/truetype/freefont && \
 # This is critical for latexmk subprocess which may run with different HOME
 RUN fc-cache -f -s -v && \
     mkdir -p /var/cache/fontconfig && \
-    chmod 777 /var/cache/fontconfig
+    chmod 755 /var/cache/fontconfig
 
 # Set fontconfig environment to ensure fonts are found in any context
 ENV FONTCONFIG_PATH=/etc/fonts
@@ -105,7 +108,7 @@ ENV CONDA_DEFAULT_ENV=quantecon
 
 # Node.js 24 LTS, for the Node tools the actions install into this image at run
 # time: preview-netlify's netlify-cli (needs node >=22.13) and preview-cloudflare's
-# wrangler (needs node >=22.12). Installed from nodejs.org, pinned by
+# wrangler (needs node >=22.19). Installed from nodejs.org, pinned by
 # version and SHA256 like Miniconda above, and deliberately NOT from conda: every
 # jupyterlab build below 4.6 on the defaults channel, including the one the
 # Anaconda 2026.07 baseline pins, constrains nodejs to 20.x, so a conda nodejs

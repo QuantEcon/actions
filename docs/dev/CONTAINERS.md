@@ -54,9 +54,10 @@ A digest pinned anywhere else must be in the pins file, or it goes with its buil
 `containers/quantecon/tests/smoke-test.sh` runs inside an image and:
 
 1. checks the marker file, `/etc/quantecon-container`;
-2. compiles `test-xelatex.tex` with XeLaTeX, for fontspec and Unicode;
-3. builds the fixture book, `minimal-jupyter-book/`, as HTML with `quantecon_book_theme`, executing every cell, under `-W --keep-going`;
-4. builds it as a PDF with the `pdflatex` builder, using XeLaTeX and Sphinx's default FreeFont `fontpkg`.
+2. checks that fontconfig finds Open Sans, plotly's default font, that TeX finds `lmodern.sty`, and that fontconfig's cache directory has the mode both images share, 755;
+3. compiles `test-xelatex.tex` with XeLaTeX, for fontspec and Unicode;
+4. builds the fixture book, `minimal-jupyter-book/`, as HTML with `quantecon_book_theme`, executing every cell, under `-W --keep-going`;
+5. builds it as a PDF with the `pdflatex` builder, using XeLaTeX and Sphinx's default FreeFont `fontpkg`.
 
 The fixture's cells execute, so a broken science stack fails the build, and they export two plotly figures, which covers kaleido and Chrome. The second is a 3D scene, drawn with WebGL in software, and its cell fails if the picture comes back blank. In an image, that cell first checks that the export goes through the image's Chrome, so it fails for any of these:
 
@@ -74,4 +75,4 @@ gh workflow run test-container.yml --ref <branch>
 gh workflow run test-container.yml --ref <branch> -f tag=pr-<N> -f images='["quantecon-build"]'
 ```
 
-`containers/quantecon/tests/run-local-tests.sh` runs the same steps on macOS without Docker. It needs MacTeX, the DejaVu fonts (`brew install --cask font-dejavu`), and a Python environment with `jupyter-book`, `quantecon-book-theme`, numpy, scipy, pandas, matplotlib, and plotly with kaleido 1.x and a Chrome it can find, such as an installed Google Chrome.
+`containers/quantecon/tests/run-local-tests.sh` runs the same builds on macOS without Docker. It needs MacTeX, the DejaVu fonts (`brew install --cask font-dejavu`), and a Python environment with `jupyter-book`, `quantecon-book-theme`, numpy, scipy, pandas, matplotlib, and plotly with kaleido 1.x and a Chrome it can find, such as an installed Google Chrome.
