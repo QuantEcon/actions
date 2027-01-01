@@ -68,7 +68,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        container: [quantecon, quantecon-build]
+        container: [quantecon]
         repo:
           - repo: lecture-python-intro
             owner: QuantEcon
@@ -90,7 +90,7 @@ jobs:
           #   owner: QuantEcon
 
     container:
-      image: ghcr.io/quantecon/${{ matrix.container }}:latest
+      image: ghcr.io/quantecon/${{ matrix.container }}:pr-439-20270101-055657-21f87d0
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
