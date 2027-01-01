@@ -43,7 +43,7 @@ A pull-request preview usually builds only `html`. A publish build builds what t
 
 - **The cache build.** Nothing is saved, so every build carries on from the last good cache, and an issue is filed. See [`build-jupyter-cache`](actions/build-jupyter-cache.md#when-a-build-fails).
 - **No cache to restore.** The build executes every notebook, which is slow but correct. With `fail-on-miss: 'true'`, `restore-jupyter-cache` fails the job instead.
-- **A build.** `build-lectures` fails its step when `jb build` fails, and, with its default `error-outputs: fail`, when an executed notebook holds a traceback that `-W` let through. The job's later steps, the delivery among them, then do not run. Its log shows each failed notebook's traceback, and with `upload-failure-reports: 'true'` it uploads the execution reports.
+- **A build.** `build-lectures` fails its step when `jb build` fails, and, with its default `error-outputs: fail`, when an executed notebook holds a traceback that `-W` let through. A Python warning that a lecture printed fails it only with `warning-outputs: fail`; the default reports it. After a failed step the job's later steps, the delivery among them, do not run. Its log shows each failed notebook's traceback, and with `upload-failure-reports: 'true'` it uploads the execution reports.
 - **The delivery.** Each delivery action fails its job when the deploy fails. The preview actions pass, deploying nothing, when a run cannot or should not deploy, such as a pull request from a fork, and their `deployed` output says which happened.
 
 ## In a container, or not
