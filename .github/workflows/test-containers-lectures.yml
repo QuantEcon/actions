@@ -90,7 +90,7 @@ jobs:
           #   owner: QuantEcon
 
     container:
-      image: ghcr.io/quantecon/${{ matrix.container }}:latest
+      image: ghcr.io/quantecon/${{ matrix.container }}:pr-438-20270101-055603-2702f5a
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
