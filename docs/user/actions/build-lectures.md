@@ -8,7 +8,7 @@ Runs `jb build`, Jupyter Book 1, on the book in `source-dir`, with one builder p
 - **`pdflatex`**: the PDF, in `_build/latex`.
 - **`jupyter`**: the lectures as notebooks, in `_build/jupyter`.
 
-An `html` build can also copy in the PDF and the notebooks from earlier builds, so the site offers them for download. When a build fails, the action prints the traceback of each notebook that failed to execute, and can upload the execution reports as an artifact.
+An `html` build can also copy in the PDF and the notebooks from earlier builds, so the site offers them for download. When a build fails, the action prints the traceback of each notebook that failed to execute, and can upload the execution reports as an artifact. When it passes, the action reports the deprecation warnings that the lectures it ran printed: see [Python warnings](#python-warnings).
 
 With `engine: mystmd` it runs `myst build`, [mystmd](https://mystmd.org)'s CLI, from `source-dir`, the folder that holds `myst.yml`, with the same three builders: `--html`, `--pdf` and `--ipynb`. Fewer of the action's checks apply there: see [mystmd](#mystmd).
 
@@ -35,13 +35,15 @@ Use it in any job that builds lectures, after [`setup-environment`](setup-enviro
 
 | Input | Required | Default | Description |
 |---|---|---|---|
-| `engine` | no | `jb1` | What builds the book: `jb1`, the default, runs `jb build`, Jupyter Book 1; `mystmd` runs `myst build`, mystmd's CLI, which must be on the runner's `PATH`. Empty means `jb1`. With `mystmd` the builders are `html`, `pdflatex` and `jupyter` alone, and `nitpick`, `error-outputs`, `output-dir` and the two copy inputs do not apply: the chapter has a table of what applies on each engine. |
+| `engine` | no | `jb1` | What builds the book: `jb1`, the default, runs `jb build`, Jupyter Book 1; `mystmd` runs `myst build`, mystmd's CLI, which must be on the runner's `PATH`. Empty means `jb1`. With `mystmd` the builders are `html`, `pdflatex` and `jupyter` alone, and `nitpick`, `error-outputs`, `warning-outputs`, `output-dir` and the two copy inputs do not apply: the chapter has a table of what applies on each engine. |
 | `builder` | no | `html` | What to build: `html`, the default, builds the website into `<output-dir>/_build/html`; `pdflatex` builds the PDF into `<output-dir>/_build/latex`, and needs LaTeX; `jupyter` builds notebooks into `<output-dir>/_build/jupyter`. Any other value is passed to `jb build` as `--builder <value>`, which writes into a directory under `<output-dir>/_build`. With `engine: mystmd` these three run `myst build --html`, `--pdf` and `--ipynb`, which write into `<source-dir>/_build/html` and `<source-dir>/_build/exports`, and any other value is refused. `--ipynb` is the QuantEcon/mystmd fork's: upstream mystmd lacks it. |
 | `source-dir` | no | `lectures` | The book to build, relative to the workspace: the directory that holds its `_config.yml` and `_toc.yml`, or with `engine: mystmd` its `myst.yml`, where `myst build` runs. |
 | `output-dir` | no | `.` | The directory the build is written under, passed to `jb build` as `--path-output`, so the output lands in `<output-dir>/_build`. The cache actions read and write `_build` at the workspace root, so keep the default, `.`, in a job that uses them. With `engine: mystmd` it must be `.`: `myst build` writes `_build` beside `myst.yml`, in `source-dir`, and `build-path` gives where. |
 | `extra-args` | no | `''` | Further arguments for the build command, split on whitespace, so a quoted value that contains a space cannot be passed. Empty, the default, means the engine's own: `-W --keep-going` for `jb1`, and `--strict` for `mystmd`. Setting this replaces them, so on `jb1` keep `-W` in it: without `-W`, a warning does not fail the build, and a notebook that raises an exception is only a warning. `error-outputs` still finds the traceback that the exception leaves on the page. On `mystmd`, `--strict` fails an `html` build on an error, such as a cell that raises, and `jb build`'s flags (`-W`, `--keep-going`, `-n`, `--builder`, `--path-output`, …) are refused. |
 | `nitpick` | no | `true` | `'true'`, the default, passes `-n` to `jb build`, whatever the builder: Sphinx's nitpicky mode, which warns about every reference it cannot resolve, so that under `-W` one fails the build. Without it Sphinx warns only about the kinds of reference it always checks, such as `{ref}` and `{doc}`, and shows any other it cannot resolve as plain text. `'false'` leaves `-n` out. A `-n` in `extra-args` as well does no harm. Not used with `engine: mystmd`, which has no nitpicky mode. |
 | `error-outputs` | no | `''` | What to do, after a build that passes, about an executed notebook that holds an error output: a traceback that the page shows. `-W` misses one whose exception was raised while IPython displayed output, such as a figure that failed to draw, because the kernel reports that cell as successful. `fail` fails the step, `warn` annotates each one and passes, and `ignore` skips the check. Empty, the default, means `fail`. Either way the log and the step summary name each notebook and cell, with its traceback. An error is allowed in a cell tagged `raises-exception`, in a notebook whose `mystnb` metadata sets `execution_allow_errors`, and anywhere in a book whose `_config.yml` sets `execute.allow_errors`. Not checked yet with `engine: mystmd` (#364). |
+| `warning-outputs` | no | `warn` | What to do, after a build that passes, about a Python warning that a lecture printed, such as a `DeprecationWarning`, which says that the lecture will break when a library removes what it uses. `warn`, the default, annotates each one and passes, so it changes no build's result; `fail` fails the step; and `ignore` skips the check. Empty means `warn`. Only the pages this build ran are checked, so a page taken from the execution cache is not. The log and the step summary name each cell and its warning, whether or not the page shows it. A cell tagged `prints-warning` may print one. `warning-patterns` says which warnings count. Not checked with `engine: mystmd`. |
+| `warning-patterns` | no | `''` | The warnings that `warning-outputs` reports: class names, one per line, each matched as part of the warning's class, so `DeprecationWarning` matches `MatplotlibDeprecationWarning` too. Empty, the default, means `DeprecationWarning`, `FutureWarning` and `Pandas4Warning`. A list you set replaces those three. A name holds only letters, digits and underscores, as Python prints a class without its module. |
 | `html-copy-pdf` | no | `false` | With `builder: html`: `'true'` copies each PDF under `<output-dir>/_build/latex` into `<output-dir>/_build/html/_pdf/` before the build, so the site offers it for download. The PDF comes from a `pdflatex` build earlier in the job, or from a restored build cache; if that directory does not exist, a warning says so and the site is built without it. Ignored by the other builders. Refused with `engine: mystmd`, which links downloads from `myst.yml`. |
 | `html-copy-notebooks` | no | `false` | With `builder: html`: `'true'` copies each notebook under `<output-dir>/_build/jupyter` into `<output-dir>/_build/html/_notebooks/` before the build, at the same path, so the site offers them for download: `_build/jupyter/sub/page.ipynb` becomes `_build/html/_notebooks/sub/page.ipynb`. The notebooks come from a `jupyter` build earlier in the job, or from a restored build cache; if that directory does not exist, a warning says so and the site is built without them. Ignored by the other builders. Refused with `engine: mystmd`, which links downloads from `myst.yml`. |
 | `upload-failure-reports` | no | `false` | `'true'` uploads an artifact when the build fails, holding the `reports` directories in `_build/html`, `_build/latex` and `_build/jupyter`, and `_build/.jupyter_cache`, all under `output-dir`, kept for 7 days. With `engine: mystmd` it holds `logs`, `temp` and `execute` from `<source-dir>/_build` instead. `'false'`, the default, uploads nothing. For the `html`, `pdflatex` and `jupyter` builders the log shows each failing notebook's traceback either way. |
@@ -59,6 +61,7 @@ Paths are relative to the workspace, which is the repository root after `actions
 |---|---|
 | `build-path` | The directory the builder wrote to: `<output-dir>/_build/html`, `_build/latex` or `_build/jupyter` for those three builders. For any other it is `<output-dir>/_build`, the directory above the one that builder wrote to. With the default `output-dir` it starts with `./`, as in `./_build/html`. With `engine: mystmd` it is `<source-dir>/_build/html`, or `<source-dir>/_build/exports` for `pdflatex` and `jupyter`, as in `lectures/_build/html`. Set whether or not the build succeeds. |
 | `error-output-count` | How many error outputs the `error-outputs` check reported, not counting those it allows: `0` when it found none. Set with `warn` as well as `fail`. Empty when the check did not run: with `ignore`, with `engine: mystmd`, or after a build that failed. |
+| `warning-output-count` | How many warnings the `warning-outputs` check reported, not counting those in a cell tagged `prints-warning`: `0` when it found none. A warning that one cell repeats counts once. Set with `warn` as well as `fail`. Empty when the check did not run: with `ignore`, with `engine: mystmd`, or after a build that failed; and when it could not finish. |
 
 <!-- END GENERATED -->
 
@@ -158,6 +161,40 @@ Keep `-W --keep-going` in any value you set, because it replaces the default:
 
 To keep `-n` but accept a target that no page documents, list it in `nitpick_ignore_regex`, under `sphinx:`, `config:` in `_config.yml`. Each entry is a pair of regular expressions, for the reference's type and its target, as in `[py:func, mymodule\..*]`. `nitpick_ignore` does not work there: YAML gives each entry as a list, and Sphinx looks for a tuple.
 
+### Python warnings
+
+A cell that prints a `DeprecationWarning` or a `FutureWarning` works today, and breaks when a library removes what it uses. `-W` does not see it: it makes an error of a warning from Sphinx or myst-nb, and this one is output like any other. So after a build that passes, the action reports each one that a page printed. By default that is an annotation on the cell and a row in the step summary, and it changes no build's result. To fail the step instead, and to choose which warnings count:
+
+```yaml
+- uses: quantecon/actions/build-lectures@v0
+  with:
+    warning-outputs: 'fail'
+    warning-patterns: |
+      DeprecationWarning
+      FutureWarning
+      Pandas4Warning
+      RuntimeWarning
+```
+
+`warning-outputs: 'ignore'` turns the check off. `warning-patterns` replaces the default list, which is the first three names here, so repeat those you want to keep. Each name matches any class that holds it: `DeprecationWarning` covers `PendingDeprecationWarning` and `MatplotlibDeprecationWarning`.
+
+**A warning that is meant**, as in a lecture that teaches about one, needs the tag `prints-warning` on its cell. The page still shows the warning, and the check leaves the cell alone:
+
+````md
+```{code-cell} python3
+:tags: [prints-warning]
+import warnings
+warnings.warn("old_name() is deprecated, use new_name()", DeprecationWarning)
+```
+````
+
+A tag that hides a cell's output is not that: a warning is reported from a cell tagged `remove-stderr`, `remove-output` or `remove-cell`, and in a book that sets `nb_output_stderr: remove`, because hiding it from the page does not keep the lecture from breaking.
+
+**Only the build that runs a page reports its warnings**, so a pull request hears about the lectures it changes and no others. That has two consequences:
+
+- A warning is reported once, and then not again while the page comes from a cache, even though the page still shows it. [`build-jupyter-cache`](build-jupyter-cache.md) runs every lecture, so its log lists the whole book's each time.
+- A pull request that changes `environment.yml` runs the whole book, since neither cache is restored across a change to that file, and so reports the whole book's warnings. That is where an upgrade's new deprecations show. A new container image alone does not do it: [neither cache key names the image](restore-jupyter-cache.md#why-the-keys-are-what-they-are), so the pages still come from the cache.
+
 ### mystmd
 
 `engine: mystmd` builds a mystmd project: `source-dir` is the folder that holds its `myst.yml`, where `myst build` runs and writes its `_build`. The action does not install `myst`. QuantEcon builds with the [QuantEcon/mystmd](https://github.com/QuantEcon/mystmd) fork, which has no release to install from, so this job builds it from a pinned commit, as [QuantEcon/test-lecture-theme-mystmd](https://github.com/QuantEcon/test-lecture-theme-mystmd/blob/main/.github/workflows/ci.yml) does, and caches it packed, by that commit, so that later runs install it in seconds:
@@ -244,7 +281,7 @@ The site links an export only if its file is there when the site is built, throu
 
 **`extra-args`** is `--strict` when you leave it empty, which makes an `html` build exit 1 on any error, such as a cell that raises or a Jupyter server that does not start, and not on a warning. `error_rules` in `myst.yml` makes a warning an error. The action passes `--execute` itself, so to build without `--strict`, as for a book with pages that raise on purpose, give `extra-args: '--execute'`, which changes nothing else. `jb build`'s flags are refused.
 
-**What applies.** `nitpick` and `error-outputs` are not used. The error-output check has no mystmd version yet, nor does a check of a cell that raises in a `pdflatex` or `jupyter` build: both are [#364](https://github.com/QuantEcon/actions/issues/364). [Behaviour](#behaviour) has the table. [`build-jupyter-cache`](build-jupyter-cache.md) builds with Jupyter Book 1 only, and [`restore-jupyter-cache`](restore-jupyter-cache.md) restores the caches it saves, `_build` and its `.jupyter_cache`, which a mystmd build does not read: mystmd's execution cache is `<source-dir>/_build/execute`.
+**What applies.** `nitpick`, `error-outputs` and `warning-outputs` are not used. The error-output check has no mystmd version yet, nor does a check of a cell that raises in a `pdflatex` or `jupyter` build: both are [#364](https://github.com/QuantEcon/actions/issues/364). [Behaviour](#behaviour) has the table. [`build-jupyter-cache`](build-jupyter-cache.md) builds with Jupyter Book 1 only, and [`restore-jupyter-cache`](restore-jupyter-cache.md) restores the caches it saves, `_build` and its `.jupyter_cache`, which a mystmd build does not read: mystmd's execution cache is `<source-dir>/_build/execute`.
 
 ### In the templates
 
@@ -280,8 +317,9 @@ With `engine: jb1`, the default:
    - in a cell tagged `raises-exception`;
    - in a notebook whose frontmatter sets `execution_allow_errors: true` under `mystnb:`;
    - anywhere in a book whose `_config.yml` sets `allow_errors: true` under `execute:`.
-5. **When `jb build` fails**, the action prints a summary of the builder, source and output. For the `html`, `pdflatex` and `jupyter` builders it then prints each failed notebook's traceback, from `reports/*.err.log` in the build's output directory: the last 200 lines of each, in a log group named after the report. With `upload-failure-reports: 'true'` it uploads the reports and the execution cache as an artifact, and after a failed error-output check it uploads them too.
-6. **On success**, the log ends with a "Build Summary" group and a listing of the output directory, in "Build Artifacts". Nothing is uploaded.
+5. **Python warnings.** After a build that passes, unless `warning-outputs` is `ignore`, and whether or not the error-output check passed, the action reads the notebooks in the same folder, for the pages this build ran. A page counts as run by this build when its notebook was written since the build step began and holds outputs, which myst-nb leaves out of a page it takes from the execution cache. So a notebook that an earlier build in the job or a restored build cache left there is not read. An `.ipynb` source that stores its outputs is written with them even when it does not run, so for one of those the action also asks what myst-nb did: whether `execute_notebooks` and `exclude_patterns` let it run, and whether the cache held it before this build. In each page it looks at what every cell wrote to stderr, for a line `<file>:<line>: <Class>: <message>`, as Python prints a warning, whose class holds a name in `warning-patterns`. Each gets an annotation at its cell, its text in a log group and a row in the step summary. GitHub shows no more than ten of the annotations from one step, so the summary is the full list. A warning that one cell repeats is one warning. `warning-output-count` gives how many were reported, without those in a cell tagged `prints-warning`, which the log counts. With `warn` the step then passes, and with `fail` it fails. A notebook that cannot be read is reported as unchecked, and fails the step with `fail` alone: with `warn`, nothing that goes wrong in this check fails a build. See [Python warnings](#python-warnings).
+6. **When `jb build` fails**, the action prints a summary of the builder, source and output. For the `html`, `pdflatex` and `jupyter` builders it then prints each failed notebook's traceback, from `reports/*.err.log` in the build's output directory: the last 200 lines of each, in a log group named after the report. With `upload-failure-reports: 'true'` it uploads the reports and the execution cache as an artifact, and after a failed error-output or Python warnings check it uploads them too.
+7. **On success**, the log ends with a "Build Summary" group and a listing of the output directory, in "Build Artifacts". Nothing is uploaded.
 
 ### With `engine: mystmd`
 
@@ -292,7 +330,7 @@ With `engine: jb1`, the default:
    - a `source-dir` with no `myst.yml`;
    - a flag of `jb build`'s in `extra-args`: `-W`, `-n`, `-v` or `-q`, or a cluster that holds one, `--warningiserror`, `--keep-going`, `--nitpick`, `--verbose`, `--quiet`, `--freshenv`, `--individualpages`, `--builder`, `--custom-builder`, `--path-output`, `--config` or `--toc`.
 
-   It says in the log that `nitpick` and `error-outputs` are not used.
+   It says in the log that `nitpick`, `error-outputs` and `warning-outputs` are not used.
 2. **Git history**, as for `jb1`, for the `html` builder.
 3. **`myst`.** The build step fails if a login shell finds no `myst`, and logs where it found it and `myst --version`, which names the fork's `qe-v<n>`. For the `jupyter` builder it fails if `myst build --help` lists no `--ipynb`.
 4. **Two settings for a container**, for the `myst` command and the kernels it starts, logged:
@@ -327,6 +365,7 @@ With `engine: jb1`, the default:
 | `nitpick` | `-n` | not used: mystmd has no nitpicky mode |
 | A `jupyter` build's warnings (#300) | read from `jb build`'s stderr | not needed: `myst`'s own status |
 | `error-outputs`, an error raised while a result is displayed (#247) | every builder | not yet ([#364](https://github.com/QuantEcon/actions/issues/364)): `myst` passes it, even with `--strict` |
+| `warning-outputs`, a Python warning that a cell printed (#330) | every builder | not used |
 | `html-copy-pdf`, `html-copy-notebooks` | `html` | refused: downloads come from `myst.yml` |
 | `output-dir` | `--path-output` | refused unless `.`: output is in `<source-dir>/_build` |
 | Git history check | every builder but `pdflatex` and `jupyter` | the same |
@@ -335,12 +374,15 @@ With `engine: jb1`, the default:
 | `upload-failure-reports` | `reports` and `.jupyter_cache` | `logs`, `temp` and `execute` |
 | `build-path` | `<output-dir>/_build/<builder's directory>` | `<source-dir>/_build/html` or `/exports` |
 | `error-output-count` | set | empty |
+| `warning-output-count` | set | empty |
 
 ### What fails the job
 
 A failed build. That is `jb build` exiting with an error, and with `-W`, which the default `extra-args` passes, every warning makes it one, so a notebook cell that raises an exception fails the build. So does a reference Sphinx cannot resolve, with `nitpick: 'true'`, the default: see [Unresolved references](#unresolved-references). With sphinx-tojupyter 0.6.0 and earlier, `jb build` exits 0 from the `jupyter` builder under `-W --keep-going` whatever it warned about, so the action fails the step on each warning itself: see [Behaviour](#behaviour), step 3. From 0.7.0, which the `quantecon` and `quantecon-build` images carry, it exits 1 as the other builders do. Under `-W` alone, `jb build` fails at the first warning for the `jupyter` builder too.
 
 After a build that passes, an executed notebook that holds an error output, with `error-outputs` at its default, `fail`. `-W` cannot see an exception raised while IPython displays output, such as a figure that fails to draw. The kernel reports that cell as successful, so myst-nb renders the traceback on the page without a warning, and `jb build` exits 0.
+
+After a build that passes, a Python warning printed by a page this build ran, with `warning-outputs: 'fail'`. The default, `warn`, only reports it: see [Python warnings](#python-warnings).
 
 With `engine: mystmd`: an invalid input, before anything runs; no `myst`; `myst build` exiting with an error, which with `--strict` an `html` build does on any error, a cell that raises included; and a build that exits 0 having written nothing, or with a page that failed to render. See [With `engine: mystmd`](#with-engine-mystmd).
 
@@ -362,6 +404,12 @@ A build reads, and executes, only the pages that changed since Sphinx last saved
 **`…: <error>. The page shows the traceback`.** No code cell after this one was to run: it is the notebook's last, or every later one is tagged `skip-execution`. So the check cannot tell whether the cell raised or its output did. See the entry above and the one below.
 
 **`…: <error>. The kernel reported this cell as successful, so -W did not catch it, and the page shows the traceback`.** The cell's code ran, but displaying its output raised, so the page shows a traceback where the output should be. The log group named after the cell holds the traceback. A common cause is a deprecation that expires inside a figure's drawing: under NumPy 2.4, for example, Matplotlib rejects a length-1 array passed to `ax.text` as a coordinate. Fix the cell, or tag it `raises-exception` if the error is meant to be shown. `error-outputs: 'warn'` lets the build pass while you fix it.
+
+**`…: the cell printed <Class>: <message>`.** The cell ran, and Python wrote this warning to stderr. For a deprecation, the message usually names what to use instead: change the code, or tag the cell `prints-warning` if the warning is meant. The log group named after the cell holds the whole text, with the line that warned. See [Python warnings](#python-warnings).
+
+**`The check for Python warnings did not run`, `… stopped`, or `… was not checked for Python warnings`.** The check could not read a notebook, or could not run, and the message says why. With `warning-outputs: 'warn'` the build still passes, and with `fail` it fails, since pages went unchecked. `warning-outputs: 'ignore'` turns the check off.
+
+**`warning-patterns must be class names of letters, digits and underscores`.** Give each class by its name alone, as it stands in the warning's text: `Pandas4Warning`, not `pandas.errors.Pandas4Warning`. A pattern is not a regular expression, and matches as part of a name already, so `*Warning` is `Warning`.
 
 **The build passed, but a notebook failed.** `extra-args` is set without `-W`, and `error-outputs` is `warn` or `ignore`. Add `-W` back. Or the build came after another in the same job and read no page: see [What fails the job](#what-fails-the-job).
 
@@ -405,4 +453,4 @@ A build reads, and executes, only the pages that changed since Sphinx last saved
 
 **`html-copy-pdf and html-copy-notebooks do not apply with engine: mystmd`**, or **`output-dir must be '.' with engine: mystmd`**. Drop the input: see [mystmd](#mystmd) for how a mystmd site offers its downloads, and use the `build-path` output for where the build is.
 
-**`<input> must be a single line`.** Every input but `extra-args` is one value, and a line break would end the line that prints it, and the runner reads a next line that starts with `::` as a workflow command. So the action fails in its first step, before it has done anything. A YAML block scalar (`|`), or an expression whose value spans lines, puts one there: write the value on one line. See [Security](../security.md#what-the-actions-themselves-do). `extra-args` may span lines: it is split on whitespace, line breaks included.
+**`<input> must be a single line`.** Every input but `extra-args` and `warning-patterns` is one value, and a line break would end the line that prints it, and the runner reads a next line that starts with `::` as a workflow command. So the action fails in its first step, before it has done anything. A YAML block scalar (`|`), or an expression whose value spans lines, puts one there: write the value on one line. See [Security](../security.md#what-the-actions-themselves-do). Those two may span lines: each is split on whitespace, line breaks included.

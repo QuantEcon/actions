@@ -1,9 +1,9 @@
 """The notebooks a Jupyter Book build wrote, for the checks that read them.
 
-Shared by check-error-outputs.py (#247) and the check for Python warnings
-(#330), which a step runs as scripts from this folder: where the notebooks and
-their sources are, how myst-nb executed each page, and how a finding is
-annotated, logged and summarised.
+Shared by check-error-outputs.py (#247) and check-warning-outputs.py (#330),
+which a step runs as scripts from this folder: where the notebooks and their
+sources are, how myst-nb executed each page, and how a finding is annotated,
+logged and summarised.
 
 myst-nb writes each notebook it renders to <output-dir>/_build/jupyter_execute/.
 Standard library only, apart from PyYAML for _config.yml, and nbformat and
@@ -15,6 +15,7 @@ import json
 import os
 import re
 import secrets
+from datetime import timezone
 from pathlib import Path, PurePosixPath
 
 # The suffixes a notebook's source can have under source-dir. A notebook in
@@ -251,3 +252,61 @@ def cell_name(ordinal, cell):
     if cell.get("execution_count") is not None:
         name += f" (In [{cell['execution_count']}])"
     return name
+
+
+# --- Whether this build ran a page ---
+
+
+def has_run(cells):
+    """Whether any of these code cells holds what running it leaves: outputs, or an execution count."""
+    return any(c.get("outputs") or c.get("execution_count") is not None for c in cells)
+
+
+def written_since(path, started):
+    """Whether path was written after the file started was.
+
+    Both times come from file systems, so no clock is compared with another.
+    """
+    return path.stat().st_mtime_ns > started.stat().st_mtime_ns
+
+
+def build_ran_page(path, notebook, source, started, settings, execute_dir, caches):
+    """Whether the build that began when the file started was written ran this page.
+
+    notebook is the page as myst-nb wrote it at path, with nothing merged from
+    the execution cache. It must have been written since, as jupyter_execute
+    outlives a build: an earlier build in the job, or a restored build cache,
+    leaves its notebooks there. And it must hold outputs: myst-nb writes a page
+    it took from the cache as it read it, without them (#322).
+
+    One source brings outputs of its own: an .ipynb that stores them is written
+    with them whether or not it ran. So for one of those this asks what myst-nb
+    asked (myst_nb/core/execute/__init__.py:46-71): whether the page was to run,
+    and if it goes through the cache, whether the cache had it before this
+    build. A page this build ran is in the cache from this build, or not at all
+    if it raised.
+    """
+    if not written_since(path, started) or not has_run(code_cells(notebook)):
+        return False
+    if source.suffix != ".ipynb":
+        return True
+    import nbformat
+    stored = code_cells(nbformat.read(source, as_version=4))
+    if not has_run(stored):
+        return True
+    mode = settings["execution_mode"]
+    if excluded(settings, source):
+        return False
+    if mode == "auto":
+        return not all(c.get("outputs") for c in stored)
+    if mode != "cache":
+        return mode in ("force", "inline")
+    cache = open_cache(page_cache_path(settings, execute_dir), caches)
+    if cache is None:
+        return True
+    try:
+        record = cache.match_cache_notebook(nbformat.from_dict(notebook))
+    except KeyError:
+        return True
+    # The record's time is UTC, and has no zone (jupyter_cache/cache/db.py:295).
+    return record.created.replace(tzinfo=timezone.utc).timestamp() > started.stat().st_mtime

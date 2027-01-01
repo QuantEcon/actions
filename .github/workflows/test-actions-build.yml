@@ -1324,6 +1324,340 @@ jobs:
             || { echo "::error::harness/_build/html/reports/display_error.err.log exists: myst-nb reported a failure itself, so the page did not come from the cache"; exit 1; }
           echo "✅ error-outputs: fail failed the step on the error output of a page from the restored execution cache"
 
+  build-warning-guard:
+    # #330: a cell that prints a DeprecationWarning passes -W, which sees only
+    # Sphinx's and myst-nb's warnings, until the library drops what it uses.
+    # build-lectures' warning-outputs check reports it, from the build that
+    # ran the page alone: a pull request's build takes every page it did not
+    # change from the cache, and each was reported when it ran.
+    #
+    # One fixture, whose pages print four warnings that count:
+    # - warns.md: a FutureWarning; a class of its own that holds
+    #   DeprecationWarning, three times from one cell, which is one; one under
+    #   remove-stderr, which its page does not show; one tagged
+    #   prints-warning, which is allowed; and a cell of what must not count;
+    # - rerun.ipynb: one, in place of another that the file stores;
+    # - stored.ipynb: none, since it stores one and is excluded from running.
+    # The builds, and what each must report:
+    # - the default, which warns: all four;
+    # - fail, over the first build's _build: none, as jb reads no page again,
+    #   though the first build's notebooks are still there;
+    # - fail with --all: none, as every page comes from the execution cache;
+    # - fail, over the first build's _build saved and restored with
+    #   actions/cache: none, as in the second;
+    # - fail, with a changed page and patterns of its own: that page's alone;
+    # - ignore, and two invalid inputs.
+    # test.py then runs the cases a build can't stage cheaply.
+    name: 'build-lectures: a Python warning is reported by the build that ran the page, and by no other'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: env-seed
+    steps:
+      # Full history, as in build-fail-guard.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # Same salt as env-seed, so the conda env restores from its cache.
+      # warns.md is derived from lecture1.md, as build-fail-guard's page is, so
+      # its frontmatter and kernelspec stay valid.
+      - name: Recreate salted fixture with pages that print warnings
+        run: |
+          cp -R .github/fixtures/mini-lectures harness
+          printf '\n# harness-salt: %s-book\n' "$SALT" >> harness/environment.yml
+          printf '%% harness salt: %s-book\n' "$SALT" > harness/lectures/salt.md
+          sed -e 's/^# An Executed Lecture$/# A Lecture That Prints Warnings/' \
+              harness/lectures/lecture1.md > harness/lectures/warns.md
+          cat >> harness/lectures/warns.md <<'EOF'
+
+          ```{code-cell} python3
+          import sys
+          import warnings
+
+          warnings.warn("harness: shown", FutureWarning)
+          ```
+
+          ```{code-cell} python3
+          class HarnessDeprecationWarning(UserWarning):
+              pass
+
+          with warnings.catch_warnings():
+              warnings.simplefilter("always")
+              for _ in range(3):
+                  warnings.warn("harness: a class of its own", HarnessDeprecationWarning)
+          ```
+
+          ```{code-cell} python3
+          :tags: [remove-stderr]
+          warnings.warn("harness: hidden from the page", DeprecationWarning)
+          ```
+
+          ```{code-cell} python3
+          :tags: [prints-warning]
+          warnings.warn("harness: on purpose", DeprecationWarning)
+          ```
+
+          ```{code-cell} python3
+          warnings.warn("harness: in no pattern", UserWarning)
+          print("lecture.py:1: FutureWarning: harness: on stdout")
+          print({"FutureWarning": FutureWarning})
+          print("harness: a FutureWarning: in prose", file=sys.stderr)
+          print("\r 50%|#####     | 1/2 [00:01<00:01, 9.9it/s]", end="", file=sys.stderr)
+          ```
+          EOF
+          # stored <file> <title> <message>: a notebook that stores its output.
+          stored() {
+            jq -n --arg title "$2" --arg message "$3" '{
+              cells: [
+                {cell_type: "markdown", id: "title", metadata: {}, source: ("# " + $title)},
+                {cell_type: "code", id: "code", metadata: {}, execution_count: 1,
+                 source: ("import warnings\nwarnings.warn(\"harness: " + $message + "\", FutureWarning)"),
+                 outputs: [{output_type: "stream", name: "stderr",
+                            text: ("stored.py:2: FutureWarning: harness: stored in " + $title + "\n")}]}],
+              metadata: {kernelspec: {name: "python3", display_name: "Python 3 (ipykernel)", language: "python"}},
+              nbformat: 4, nbformat_minor: 5}' > "harness/lectures/$1"
+          }
+          stored rerun.ipynb 'A Notebook That Runs Again' 'printed again'
+          stored stored.ipynb 'A Notebook That Is Only Rendered' 'never printed'
+          sed -i 's/^  execute_notebooks: cache$/&\n  exclude_patterns: ["stored.ipynb"]/' harness/lectures/_config.yml
+          printf '  - file: warns\n  - file: rerun\n  - file: stored\n' >> harness/lectures/_toc.yml
+          grep -q '^  exclude_patterns: ' harness/lectures/_config.yml \
+            || { echo "::error::fixture setup failed — stored.ipynb is not excluded from running"; exit 1; }
+          grep -q 'prints-warning' harness/lectures/warns.md \
+            || { echo "::error::fixture setup failed — warns.md has no tagged cell"; exit 1; }
+
+      - name: Setup environment
+        uses: ./setup-environment
+        with:
+          environment: 'harness/environment.yml'
+
+      # Expect four ::warning:: annotations in this job's log: the check
+      # working, on by default.
+      - name: Build lectures with the default warning-outputs
+        id: default
+        continue-on-error: true
+        uses: ./build-lectures
+        with:
+          builder: 'html'
+          source-dir: 'harness/lectures'
+          output-dir: 'harness'
+
+      - name: Assert the build passed and reported each warning its pages printed
+        env:
+          OUTCOME: ${{ steps.default.outcome }}
+          COUNT: ${{ steps.default.outputs.warning-output-count }}
+        run: |
+          [ "$OUTCOME" = "success" ] || { echo "::error::build-lectures reported [$OUTCOME] for pages that print warnings: by default the check only reports them (#330)"; exit 1; }
+          [ "$COUNT" = "4" ] || { echo "::error::warning-output-count: expected [4], three of warns.md's cells and rerun.ipynb's, got [$COUNT] (#330)"; exit 1; }
+          # The premises: stored.ipynb was written with the warning it stores,
+          # rerun.ipynb with what it printed instead, and the remove-stderr
+          # cell's warning is not on the page.
+          grep -q 'harness: stored in A Notebook That Is Only Rendered' harness/_build/jupyter_execute/stored.ipynb \
+            || { echo "::error::harness/_build/jupyter_execute/stored.ipynb does not hold the warning its source stores, so it shows nothing about a page that is only rendered"; exit 1; }
+          if grep -q 'harness: stored in' harness/_build/jupyter_execute/rerun.ipynb; then
+            echo "::error::harness/_build/jupyter_execute/rerun.ipynb holds the warning its source stores: the build did not run it"
+            exit 1
+          fi
+          grep -q 'FutureWarning: harness: shown' harness/_build/html/warns.html \
+            || { echo "::error::warns.html does not show its first warning"; exit 1; }
+          if grep -q 'DeprecationWarning: harness: hidden from the page' harness/_build/html/warns.html; then
+            echo "::error::warns.html shows the remove-stderr cell's warning, so the count shows nothing about a warning that the page hides"
+            exit 1
+          fi
+          stat -c '%y' harness/_build/jupyter_execute/warns.ipynb > "$RUNNER_TEMP/warns-time"
+          echo "✅ the build passed and reported four warnings, the hidden one among them and the tagged one not"
+
+      # As it stands now: the second build would leave it alone, and the third
+      # would take the outputs out of the notebooks.
+      - name: Save _build, as a build cache
+        uses: actions/cache/save@v6
+        with:
+          path: harness/_build
+          key: harness-warning-guard-${{ env.SALT }}
+
+      - name: Build lectures again over the same _build with warning-outputs fail
+        id: again
+        continue-on-error: true
+        uses: ./build-lectures
+        with:
+          builder: 'html'
+          source-dir: 'harness/lectures'
+          output-dir: 'harness'
+          warning-outputs: 'fail'
+
+      - name: Assert the notebooks the first build left were not reported
+        env:
+          OUTCOME: ${{ steps.again.outcome }}
+          COUNT: ${{ steps.again.outputs.warning-output-count }}
+        run: |
+          [ "$COUNT" = "0" ] || { echo "::error::warning-output-count: expected [0] from a build that ran no page, got [$COUNT]: it reported the notebooks the first build left"; exit 1; }
+          [ "$OUTCOME" = "success" ] || { echo "::error::build-lectures reported [$OUTCOME] with warning-outputs: fail for a build that ran no page"; exit 1; }
+          grep -q 'FutureWarning: harness: shown' harness/_build/jupyter_execute/warns.ipynb \
+            || { echo "::error::harness/_build/jupyter_execute/warns.ipynb holds no warning after a build that should have left it as the first wrote it, so this shows nothing about leftover notebooks"; exit 1; }
+          echo "✅ the notebooks an earlier build left were not reported"
+
+      - name: Build lectures again with --all and warning-outputs fail
+        id: cached
+        continue-on-error: true
+        uses: ./build-lectures
+        with:
+          builder: 'html'
+          source-dir: 'harness/lectures'
+          output-dir: 'harness'
+          extra-args: '-W --keep-going --all'
+          warning-outputs: 'fail'
+
+      - name: Assert pages from the execution cache were not reported
+        env:
+          OUTCOME: ${{ steps.cached.outcome }}
+          COUNT: ${{ steps.cached.outputs.warning-output-count }}
+        run: |
+          [ "$COUNT" = "0" ] || { echo "::error::warning-output-count: expected [0] from a build that took every page from the execution cache, got [$COUNT]"; exit 1; }
+          [ "$OUTCOME" = "success" ] || { echo "::error::build-lectures reported [$OUTCOME] with warning-outputs: fail for pages from the execution cache"; exit 1; }
+          # The premises: both pages were written again, from the cache, so
+          # warns.ipynb has no output and rerun.ipynb the one it stores, while
+          # the page still shows the cache's.
+          if grep -q '"output_type": "stream"' harness/_build/jupyter_execute/warns.ipynb; then
+            echo "::error::harness/_build/jupyter_execute/warns.ipynb holds outputs after a build with --all: myst-nb now writes the cached ones, or ran the page again"
+            exit 1
+          fi
+          grep -q 'harness: stored in A Notebook That Runs Again' harness/_build/jupyter_execute/rerun.ipynb \
+            || { echo "::error::harness/_build/jupyter_execute/rerun.ipynb does not hold the warning its source stores, so this shows nothing about an .ipynb from the cache"; exit 1; }
+          grep -q 'FutureWarning: harness: shown' harness/_build/html/warns.html \
+            || { echo "::error::warns.html does not show its warning after a build from the cache"; exit 1; }
+          echo "✅ pages taken from the execution cache were not reported"
+
+      - name: Remove _build, for the restore
+        run: rm -rf harness/_build
+
+      - name: Restore _build, as a build cache
+        uses: actions/cache/restore@v6
+        with:
+          path: harness/_build
+          key: harness-warning-guard-${{ env.SALT }}
+          fail-on-cache-miss: true
+
+      - name: Build lectures over the restored _build with warning-outputs fail
+        id: restored
+        continue-on-error: true
+        uses: ./build-lectures
+        with:
+          builder: 'html'
+          source-dir: 'harness/lectures'
+          output-dir: 'harness'
+          warning-outputs: 'fail'
+
+      - name: Assert the restored notebooks were not reported
+        env:
+          OUTCOME: ${{ steps.restored.outcome }}
+          COUNT: ${{ steps.restored.outputs.warning-output-count }}
+        run: |
+          [ "$COUNT" = "0" ] || { echo "::error::warning-output-count: expected [0] from a build over a restored _build, got [$COUNT]: it reported the notebooks the restore brought"; exit 1; }
+          [ "$OUTCOME" = "success" ] || { echo "::error::build-lectures reported [$OUTCOME] with warning-outputs: fail over a restored _build"; exit 1; }
+          grep -q 'FutureWarning: harness: shown' harness/_build/jupyter_execute/warns.ipynb \
+            || { echo "::error::harness/_build/jupyter_execute/warns.ipynb holds no warning after a build over the restored _build, so this shows nothing about a restored notebook"; exit 1; }
+          # For the record: the check needs only that a restored notebook is
+          # older than the build that follows, which both answers are.
+          echo "warns.ipynb was written at $(cat "$RUNNER_TEMP/warns-time"), and after the restore is dated $(stat -c '%y' harness/_build/jupyter_execute/warns.ipynb)"
+          echo "✅ the notebooks a restored _build brought were not reported"
+
+      # The patterns leave FutureWarning out, so two show that they were used.
+      - name: Change a page, as a pull request does
+        run: |
+          cat >> harness/lectures/lecture1.md <<'EOF'
+
+          ```{code-cell} python3
+          import warnings
+
+          warnings.warn("harness: new, one", UserWarning)
+          warnings.warn("harness: new, two", RuntimeWarning)
+          warnings.warn("harness: new, in no pattern given", FutureWarning)
+          ```
+          EOF
+
+      # Expect two ::error:: annotations for lecture1.md: the check working.
+      - name: Build lectures with the changed page and warning-outputs fail (expected to fail)
+        id: changed
+        continue-on-error: true
+        uses: ./build-lectures
+        with:
+          builder: 'html'
+          source-dir: 'harness/lectures'
+          output-dir: 'harness'
+          warning-outputs: 'fail'
+          warning-patterns: |
+            UserWarning
+            RuntimeWarning
+
+      - name: Assert the changed page's warnings failed the step
+        env:
+          OUTCOME: ${{ steps.changed.outcome }}
+          COUNT: ${{ steps.changed.outputs.warning-output-count }}
+          BUILD_PATH: ${{ steps.changed.outputs.build-path }}
+        run: |
+          [ "$OUTCOME" = "failure" ] || { echo "::error::build-lectures reported [$OUTCOME] with warning-outputs: fail for a page that printed warnings: it must fail the step"; exit 1; }
+          # Attribute the red: the count is the check's, on the two that the
+          # patterns name.
+          [ "$COUNT" = "2" ] || { echo "::error::warning-output-count: expected [2], the UserWarning and the RuntimeWarning of the page this build ran, got [$COUNT]"; exit 1; }
+          [ "$BUILD_PATH" = "harness/_build/html" ] || { echo "::error::build-path: expected [harness/_build/html], got [$BUILD_PATH]"; exit 1; }
+          echo "✅ warning-outputs: fail failed the step on the changed page's warnings, by the patterns given"
+
+      - name: Build lectures with warning-outputs ignore
+        id: ignore
+        continue-on-error: true
+        uses: ./build-lectures
+        with:
+          builder: 'html'
+          source-dir: 'harness/lectures'
+          output-dir: 'harness'
+          warning-outputs: 'ignore'
+
+      # These two fail before the build, in seconds.
+      - name: Build lectures with an invalid warning-outputs (expected to fail)
+        id: invalid
+        continue-on-error: true
+        uses: ./build-lectures
+        with:
+          builder: 'html'
+          source-dir: 'harness/lectures'
+          output-dir: 'harness'
+          warning-outputs: 'loud'
+
+      - name: Build lectures with a warning pattern that is no class name (expected to fail)
+        id: bad-pattern
+        continue-on-error: true
+        uses: ./build-lectures
+        with:
+          builder: 'html'
+          source-dir: 'harness/lectures'
+          output-dir: 'harness'
+          warning-patterns: |
+            FutureWarning
+            ::notice::harness: injected by warning-patterns
+
+      - name: Assert ignore passes silently, and an invalid input builds nothing
+        env:
+          IGNORE_OUTCOME: ${{ steps.ignore.outcome }}
+          IGNORE_COUNT: ${{ steps.ignore.outputs.warning-output-count }}
+          INVALID_OUTCOME: ${{ steps.invalid.outcome }}
+          INVALID_BUILD_PATH: ${{ steps.invalid.outputs.build-path }}
+          PATTERN_OUTCOME: ${{ steps.bad-pattern.outcome }}
+          PATTERN_BUILD_PATH: ${{ steps.bad-pattern.outputs.build-path }}
+        run: |
+          [ "$IGNORE_OUTCOME" = "success" ] || { echo "::error::warning-outputs: ignore reported [$IGNORE_OUTCOME]: it must pass"; exit 1; }
+          [ -z "$IGNORE_COUNT" ] || { echo "::error::warning-outputs: ignore gave warning-output-count [$IGNORE_COUNT]: the check must not run"; exit 1; }
+          [ "$INVALID_OUTCOME" = "failure" ] || { echo "::error::warning-outputs: 'loud' reported [$INVALID_OUTCOME]: an invalid value must fail the step"; exit 1; }
+          [ -z "$INVALID_BUILD_PATH" ] || { echo "::error::warning-outputs: 'loud' set build-path [$INVALID_BUILD_PATH]: an invalid value must fail before the build"; exit 1; }
+          [ "$PATTERN_OUTCOME" = "failure" ] || { echo "::error::a warning-patterns line that is a workflow command reported [$PATTERN_OUTCOME]: it must fail the step"; exit 1; }
+          [ -z "$PATTERN_BUILD_PATH" ] || { echo "::error::a warning-patterns line that is a workflow command set build-path [$PATTERN_BUILD_PATH]: it must fail before the build"; exit 1; }
+          echo "✅ ignore passed without checking, and each invalid input failed before building"
+
+      # A login shell, as build-lectures runs the check, for the environment's
+      # Python. Its log holds workflow commands only on a failure.
+      - name: Run the cases that no build here stages
+        shell: bash -l {0}
+        run: python .github/fixtures/warning-outputs/test.py
+
   build-jupyter-warning-guard:
     # #300: under -W --keep-going, jb build exits 0 from a jupyter build
     # whatever it warned about. sphinx-tojupyter's finish() calls exit() with 0
@@ -2169,6 +2503,7 @@ jobs:
         env:
           BUILD_PATH: ${{ steps.build.outputs.build-path }}
           COUNT: ${{ steps.build.outputs.error-output-count }}
+          WARNING_COUNT: ${{ steps.build.outputs.warning-output-count }}
         run: |
           set -euo pipefail
           [ "$BUILD_PATH" = harness-myst/_build/html ] || { echo "::error::build-path: expected [harness-myst/_build/html], got [$BUILD_PATH]"; exit 1; }
@@ -2176,6 +2511,7 @@ jobs:
           grep -q "sum of squares: 285" harness-myst/_build/html/lecture1/index.html \
             || { echo "::error::the executed cell's output is not on harness-myst/_build/html/lecture1/index.html: the cell did not execute, or the page did not render"; exit 1; }
           [ -z "$COUNT" ] || { echo "::error::error-output-count is [$COUNT]: the error-output check must not run with engine mystmd"; exit 1; }
+          [ -z "$WARNING_COUNT" ] || { echo "::error::warning-output-count is [$WARNING_COUNT]: the warnings check must not run with engine mystmd (#330)"; exit 1; }
           echo "✅ engine mystmd built the site in the lean image as root, with the cell's output on its page"
 
       # #402: with engine: mystmd the preview actions link a changed lecture
@@ -2935,6 +3271,7 @@ jobs:
       - build-fail-guard
       - build-display-error-guard
       - build-cache-error-guard
+      - build-warning-guard
       - build-jupyter-warning-guard
       - build-nitpick
       - build-html-copy

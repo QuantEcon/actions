@@ -2,8 +2,9 @@ name: 'Build Lectures'
 description: >-
   Builds the lectures with Jupyter Book 1 or mystmd, as the website, the PDF or notebooks, and
   fails the step where the build would pass with something broken. On Jupyter Book 1 it checks
-  the executed notebooks for tracebacks that would be published, and when the build fails it
-  prints each failing notebook's traceback. It can upload the execution reports.
+  the executed notebooks for tracebacks that would be published, reports the deprecation warnings
+  that the lectures it ran printed, and when the build fails it prints each failing notebook's
+  traceback. It can upload the execution reports.
 author: 'QuantEcon'
 
 # Each description below is copied verbatim into the user manual
@@ -15,8 +16,8 @@ inputs:
       What builds the book: `jb1`, the default, runs `jb build`, Jupyter Book 1; `mystmd` runs
       `myst build`, mystmd's CLI, which must be on the runner's `PATH`. Empty means `jb1`. With
       `mystmd` the builders are `html`, `pdflatex` and `jupyter` alone, and `nitpick`,
-      `error-outputs`, `output-dir` and the two copy inputs do not apply: the chapter has a table
-      of what applies on each engine.
+      `error-outputs`, `warning-outputs`, `output-dir` and the two copy inputs do not apply: the
+      chapter has a table of what applies on each engine.
     required: false
     default: 'jb1'
   builder:
@@ -80,6 +81,27 @@ inputs:
       `execute.allow_errors`. Not checked yet with `engine: mystmd` (#364).
     required: false
     default: ''
+  warning-outputs:
+    description: >-
+      What to do, after a build that passes, about a Python warning that a lecture printed, such
+      as a `DeprecationWarning`, which says that the lecture will break when a library removes
+      what it uses. `warn`, the default, annotates each one and passes, so it changes no build's
+      result; `fail` fails the step; and `ignore` skips the check. Empty means `warn`. Only the
+      pages this build ran are checked, so a page taken from the execution cache is not. The log
+      and the step summary name each cell and its warning, whether or not the page shows it. A
+      cell tagged `prints-warning` may print one. `warning-patterns` says which warnings count.
+      Not checked with `engine: mystmd`.
+    required: false
+    default: 'warn'
+  warning-patterns:
+    description: >-
+      The warnings that `warning-outputs` reports: class names, one per line, each matched as part
+      of the warning's class, so `DeprecationWarning` matches `MatplotlibDeprecationWarning` too.
+      Empty, the default, means `DeprecationWarning`, `FutureWarning` and `Pandas4Warning`. A list
+      you set replaces those three. A name holds only letters, digits and underscores, as Python
+      prints a class without its module.
+    required: false
+    default: ''
   html-copy-pdf:
     description: >-
       With `builder: html`: `'true'` copies each PDF under `<output-dir>/_build/latex` into
@@ -135,18 +157,25 @@ outputs:
       `0` when it found none. Set with `warn` as well as `fail`. Empty when the check did not
       run: with `ignore`, with `engine: mystmd`, or after a build that failed.
     value: ${{ steps.error-outputs.outputs.count }}
+  warning-output-count:
+    description: >-
+      How many warnings the `warning-outputs` check reported, not counting those in a cell tagged
+      `prints-warning`: `0` when it found none. A warning that one cell repeats counts once. Set
+      with `warn` as well as `fail`. Empty when the check did not run: with `ignore`, with
+      `engine: mystmd`, or after a build that failed; and when it could not finish.
+    value: ${{ steps.warning-outputs.outputs.count }}
 
 runs:
   using: "composite"
   steps:
     # Before the build, so a typo fails in seconds rather than after it. Every
-    # input but extra-args is one value, and a line break in one would end the
-    # line that prints it, and could start a workflow command (#267).
-    # extra-args is split on whitespace, line breaks included, and printed
-    # with them as spaces. The defaults of engine, error-outputs and
-    # extra-args are resolved here and nowhere else: build-jupyter-cache
-    # passes its own error-outputs and extra-args through, and an explicit ''
-    # reaches this action as '' rather than as a declared default.
+    # input but extra-args and warning-patterns is one value, and a line break
+    # in one would end the line that prints it, and could start a workflow
+    # command (#267). Those two are split on whitespace, line breaks included,
+    # and printed with them as spaces. The defaults of engine, error-outputs,
+    # warning-outputs, warning-patterns and extra-args are resolved here and
+    # nowhere else: build-jupyter-cache passes its own through, and an explicit
+    # '' reaches this action as '' rather than as a declared default.
     - name: Check inputs
       id: check
       shell: bash
@@ -158,6 +187,8 @@ runs:
         EXTRA_ARGS: ${{ inputs.extra-args }}
         NITPICK: ${{ inputs.nitpick }}
         ERROR_OUTPUTS: ${{ inputs.error-outputs }}
+        WARNING_OUTPUTS: ${{ inputs.warning-outputs }}
+        WARNING_PATTERNS: ${{ inputs.warning-patterns }}
         HTML_COPY_PDF: ${{ inputs.html-copy-pdf }}
         HTML_COPY_NOTEBOOKS: ${{ inputs.html-copy-notebooks }}
         UPLOAD_FAILURE_REPORTS: ${{ inputs.upload-failure-reports }}
@@ -166,9 +197,9 @@ runs:
         # shellcheck source=scripts/workflow-command.sh
         . "$GITHUB_ACTION_PATH/../scripts/workflow-command.sh"
         single_line "engine=$ENGINE" "builder=$BUILDER" "source-dir=$SOURCE_DIR" "output-dir=$OUTPUT_DIR" \
-          "nitpick=$NITPICK" "error-outputs=$ERROR_OUTPUTS" "html-copy-pdf=$HTML_COPY_PDF" \
-          "html-copy-notebooks=$HTML_COPY_NOTEBOOKS" "upload-failure-reports=$UPLOAD_FAILURE_REPORTS" \
-          "failure-artifact-name=$FAILURE_ARTIFACT_NAME" || exit 1
+          "nitpick=$NITPICK" "error-outputs=$ERROR_OUTPUTS" "warning-outputs=$WARNING_OUTPUTS" \
+          "html-copy-pdf=$HTML_COPY_PDF" "html-copy-notebooks=$HTML_COPY_NOTEBOOKS" \
+          "upload-failure-reports=$UPLOAD_FAILURE_REPORTS" "failure-artifact-name=$FAILURE_ARTIFACT_NAME" || exit 1
         engine=${ENGINE:-jb1}
         case "$engine" in
           jb1|mystmd) ;;
@@ -204,6 +235,29 @@ runs:
             exit 1
             ;;
         esac
+        warning_mode=${WARNING_OUTPUTS:-warn}
+        case "$warning_mode" in
+          fail|warn|ignore) ;;
+          *)
+            annotate error "warning-outputs must be warn, fail or ignore (or empty, for warn), got '$WARNING_OUTPUTS'"
+            exit 1
+            ;;
+        esac
+        # Unquoted, to split it; -f, so no name is expanded as a file name. A
+        # name of these characters alone cannot start a workflow command.
+        patterns=''
+        set -f
+        for name in $WARNING_PATTERNS; do
+          case "$name" in
+            *[!A-Za-z0-9_]*)
+              annotate error "warning-patterns must be class names of letters, digits and underscores, one per line, as Python prints them, without a module: got '$name'"
+              exit 1
+              ;;
+          esac
+          patterns="$patterns $name"
+        done
+        set +f
+        patterns=${patterns:-DeprecationWarning FutureWarning Pandas4Warning}
 
         # #337. What has no meaning on a mystmd-based engine is refused, so
         # that a site is not built without what the input asked for: myst has
@@ -252,6 +306,7 @@ runs:
           [ "$bad" -eq 0 ] || exit 1
           echo "nitpick: not used with engine: $engine, which has no nitpicky mode"
           echo "error-outputs: not checked yet with engine: $engine (#364)"
+          echo "warning-outputs: not checked with engine: $engine"
         fi
 
         # Empty, or nothing but whitespace, is the engine's own: what jb build
@@ -270,6 +325,8 @@ runs:
           echo "engine=$engine"
           echo "myst-based=$myst_based"
           echo "mode=$mode"
+          echo "warning-mode=$warning_mode"
+          echo "warning-patterns=${patterns# }"
           echo "extra-args=$args"
         } >> "$GITHUB_OUTPUT"
 
@@ -434,6 +491,12 @@ runs:
         # carries stdout past the pipe, and tee passes stderr on to stderr, so
         # the log is as it was.
         WARNINGS_LOG="${RUNNER_TEMP:-/tmp}/build-lectures-stderr.$$"
+        # #330. What this build writes is newer than this file, and what an
+        # earlier build or a restored cache left is older, so the warnings
+        # check can tell the pages this build ran. jb takes some tenths of a
+        # second to start, longer than file times need to differ. Without the
+        # file, the check says so: the build goes on.
+        echo "started=$(mktemp "${RUNNER_TEMP:-/tmp}/build-lectures-start.XXXXXX")" >> "$GITHUB_OUTPUT"
         set +e
         { jb build "$SOURCE_DIR" --path-output "$OUTPUT_DIR" "${builder_args[@]}" $EXTRA_ARGS 2>&1 1>&3 3>&- \
             | tee "$WARNINGS_LOG" 1>&2 3>&-; BUILD_EXIT_CODE=${PIPESTATUS[0]}; } 3>&1
@@ -689,9 +752,39 @@ runs:
         OUTPUT_DIR: ${{ inputs.output-dir }}
       run: python "$GITHUB_ACTION_PATH/check-error-outputs.py" "$MODE" "$SOURCE_DIR" "$OUTPUT_DIR"
 
+    # #330. The Python warnings that the pages this build ran printed: -W sees
+    # only Sphinx's and myst-nb's. The pages are those with outputs in
+    # jupyter_execute as myst-nb wrote them, and written since the build began.
+    # After the check above fails too, since a page's warnings are reported
+    # only by the build that runs it, but not after a failed build.
+    #
+    # It is on by default, so with warn nothing it does may fail the step: the
+    # script reports whatever stops it as a warning, and a script that could
+    # not run at all is reported here. A login shell, and no exit builtin, as
+    # above. MODE and PATTERNS are the first step's, which checked them;
+    # PATTERNS is unquoted to split it.
+    - name: Check the pages this build ran for Python warnings
+      id: warning-outputs
+      if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.check.outputs.warning-mode != 'ignore' }}
+      shell: bash -l {0}
+      env:
+        MODE: ${{ steps.check.outputs.warning-mode }}
+        PATTERNS: ${{ steps.check.outputs.warning-patterns }}
+        SOURCE_DIR: ${{ inputs.source-dir }}
+        OUTPUT_DIR: ${{ inputs.output-dir }}
+        STARTED: ${{ steps.build.outputs.started }}
+      run: |
+        status=0
+        python "$GITHUB_ACTION_PATH/check-warning-outputs.py" "$MODE" "$SOURCE_DIR" "$OUTPUT_DIR" "$STARTED" $PATTERNS || status=$?
+        if [ "$MODE" = warn ] && [ "$status" -ne 0 ]; then
+          echo "::warning::The check for Python warnings did not run (exit status $status), so this build's pages went unchecked: its log says why"
+          status=0
+        fi
+        (exit "$status")
+
     # Only for a failed build step: jb build failed, or the jupyter build
     # logged warnings under -W --keep-going (#300), or the mystmd build failed
-    # or its check of what it wrote did. After the check above fails, jb build
+    # or its check of what it wrote did. After a check above fails, jb build
     # has passed and the check has already named each notebook and cell;
     # after an invalid input, nothing was built.
     - name: Report build failure
@@ -789,10 +882,10 @@ runs:
 
     # include-hidden-files, or .jupyter_cache is left out: upload-artifact skips
     # every hidden path, even one named in the list (#243).
-    # After the error-outputs check fails too: the execution cache holds the
-    # executed notebooks, outputs and all.
+    # After the error-outputs or warning-outputs check fails too: the execution
+    # cache holds the executed notebooks, outputs and all.
     - name: Upload execution reports on failure
-      if: inputs.upload-failure-reports == 'true' && failure() && (steps.build.outcome == 'failure' || steps.error-outputs.outcome == 'failure')
+      if: inputs.upload-failure-reports == 'true' && failure() && (steps.build.outcome == 'failure' || steps.error-outputs.outcome == 'failure' || steps.warning-outputs.outcome == 'failure')
       uses: actions/upload-artifact@v7
       with:
         name: ${{ inputs.failure-artifact-name != '' && inputs.failure-artifact-name || format('execution-reports-{0}', inputs.builder) }}

@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **build-lectures** reports the Python warnings that a lecture prints, such as a
+  `DeprecationWarning`, which say that it will break when a library removes what it uses (#330).
+  `-W` never saw them. **The check is on by default and only reports**: after a build that passes,
+  each warning gets an annotation on its cell and a row in the step summary, and no build's result
+  changes. `warning-outputs: 'ignore'` turns it off, and `'fail'` fails the step. It reads only the
+  pages the build ran, so a pull request hears about the lectures it changes; one that changes
+  `environment.yml` runs, and reports, the whole book. `warning-patterns` gives the classes that
+  count, one per line, in place of `DeprecationWarning`, `FutureWarning` and `Pandas4Warning`, and
+  the new output `warning-output-count` gives how many were reported. A cell tagged
+  `prints-warning` may print one; a warning that a cell's tags hide from the page is still
+  reported. Not checked with `engine: mystmd`.
+- **build-jupyter-cache** takes `warning-outputs` and `warning-patterns`, and passes them to each
+  build (#330). Left empty, they leave `build-lectures`' defaults, so the weekly cache build, which
+  runs every lecture, lists the whole book's warnings in its log.
+
 ### Changed
 - **Container images**: both images gain `fonts-open-sans`, so plotly's static exports draw their
   text in Open Sans, plotly's default font, as they do in a build that installs TeX Live with its

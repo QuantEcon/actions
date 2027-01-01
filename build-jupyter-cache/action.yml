@@ -98,6 +98,22 @@ inputs:
       build that fails the check saves no cache, as any failed build does.
     required: false
     default: ''
+  warning-outputs:
+    description: >-
+      Passed to each build as the `build-lectures` input of the same name: `warn`, `fail` or
+      `ignore`, for a Python warning that a lecture printed, such as a `DeprecationWarning`.
+      Empty, the default, leaves it to `build-lectures`' default, which only reports. This action
+      runs every lecture, so it reports the whole book's, each in the first build to run the page.
+      With `fail`, a build that fails the check saves no cache, as any failed build does.
+    required: false
+    default: ''
+  warning-patterns:
+    description: >-
+      Passed to each build as the `build-lectures` input of the same name: the classes of warning
+      that `warning-outputs` reports, one per line. Empty, the default, leaves them to
+      `build-lectures`' default.
+    required: false
+    default: ''
   nitpick:
     description: >-
       Passed to each build as the `build-lectures` input of the same name: `'true'`, the default,
@@ -198,7 +214,8 @@ runs:
     # step above prints only hashes. builders may span lines, and is shown on
     # one; issue-labels and issue-assignees are lists that the alert splits
     # and trims, and no step prints them. extra-args is split on whitespace,
-    # line breaks included, by build-lectures and by the alert alike.
+    # line breaks included, by build-lectures and by the alert alike, and
+    # warning-patterns by build-lectures, which checks each name in it.
     # nitpick is checked here too, although each build checks it again, so
     # that a typo fails before setup rather than after it, in three builds.
     - name: Check inputs and parse builders
@@ -215,6 +232,7 @@ runs:
         CREATE_ISSUE_ON_FAILURE: ${{ inputs.create-issue-on-failure }}
         UPLOAD_FAILURE_REPORTS: ${{ inputs.upload-failure-reports }}
         ERROR_OUTPUTS: ${{ inputs.error-outputs }}
+        WARNING_OUTPUTS: ${{ inputs.warning-outputs }}
         NITPICK: ${{ inputs.nitpick }}
       run: |
         # shellcheck source=scripts/workflow-command.sh
@@ -223,7 +241,7 @@ runs:
           "latex-requirements-file=$LATEX_REQUIREMENTS_FILE" "upload-artifact=$UPLOAD_ARTIFACT" \
           "artifact-retention-days=$ARTIFACT_RETENTION_DAYS" "create-issue-on-failure=$CREATE_ISSUE_ON_FAILURE" \
           "upload-failure-reports=$UPLOAD_FAILURE_REPORTS" "error-outputs=$ERROR_OUTPUTS" \
-          "nitpick=$NITPICK" || exit 1
+          "warning-outputs=$WARNING_OUTPUTS" "nitpick=$NITPICK" || exit 1
         case "$NITPICK" in
           true|false) ;;
           *)
@@ -306,6 +324,8 @@ runs:
         source-dir: ${{ inputs.source-dir }}
         upload-failure-reports: ${{ inputs.upload-failure-reports }}
         error-outputs: ${{ inputs.error-outputs }}
+        warning-outputs: ${{ inputs.warning-outputs }}
+        warning-patterns: ${{ inputs.warning-patterns }}
         nitpick: ${{ inputs.nitpick }}
         extra-args: ${{ inputs.extra-args }}
 
@@ -319,6 +339,8 @@ runs:
         source-dir: ${{ inputs.source-dir }}
         upload-failure-reports: ${{ inputs.upload-failure-reports }}
         error-outputs: ${{ inputs.error-outputs }}
+        warning-outputs: ${{ inputs.warning-outputs }}
+        warning-patterns: ${{ inputs.warning-patterns }}
         nitpick: ${{ inputs.nitpick }}
         extra-args: ${{ inputs.extra-args }}
 
@@ -332,6 +354,8 @@ runs:
         source-dir: ${{ inputs.source-dir }}
         upload-failure-reports: ${{ inputs.upload-failure-reports }}
         error-outputs: ${{ inputs.error-outputs }}
+        warning-outputs: ${{ inputs.warning-outputs }}
+        warning-patterns: ${{ inputs.warning-patterns }}
         nitpick: ${{ inputs.nitpick }}
         extra-args: ${{ inputs.extra-args }}
         html-copy-pdf: ${{ steps.parse-builders.outputs.run-pdflatex }}
