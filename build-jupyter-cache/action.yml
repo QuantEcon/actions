@@ -214,8 +214,7 @@ runs:
     # step above prints only hashes. builders may span lines, and is shown on
     # one; issue-labels and issue-assignees are lists that the alert splits
     # and trims, and no step prints them. extra-args is split on whitespace,
-    # line breaks included, by build-lectures and by the alert alike, and
-    # warning-patterns by build-lectures, which checks each name in it.
+    # line breaks included, by build-lectures and by the alert alike.
     # nitpick is checked here too, although each build checks it again, so
     # that a typo fails before setup rather than after it, in three builds.
     - name: Check inputs and parse builders
@@ -232,7 +231,6 @@ runs:
         CREATE_ISSUE_ON_FAILURE: ${{ inputs.create-issue-on-failure }}
         UPLOAD_FAILURE_REPORTS: ${{ inputs.upload-failure-reports }}
         ERROR_OUTPUTS: ${{ inputs.error-outputs }}
-        WARNING_OUTPUTS: ${{ inputs.warning-outputs }}
         NITPICK: ${{ inputs.nitpick }}
       run: |
         # shellcheck source=scripts/workflow-command.sh
@@ -241,7 +239,7 @@ runs:
           "latex-requirements-file=$LATEX_REQUIREMENTS_FILE" "upload-artifact=$UPLOAD_ARTIFACT" \
           "artifact-retention-days=$ARTIFACT_RETENTION_DAYS" "create-issue-on-failure=$CREATE_ISSUE_ON_FAILURE" \
           "upload-failure-reports=$UPLOAD_FAILURE_REPORTS" "error-outputs=$ERROR_OUTPUTS" \
-          "warning-outputs=$WARNING_OUTPUTS" "nitpick=$NITPICK" || exit 1
+          "nitpick=$NITPICK" || exit 1
         case "$NITPICK" in
           true|false) ;;
           *)
@@ -324,8 +322,6 @@ runs:
         source-dir: ${{ inputs.source-dir }}
         upload-failure-reports: ${{ inputs.upload-failure-reports }}
         error-outputs: ${{ inputs.error-outputs }}
-        warning-outputs: ${{ inputs.warning-outputs }}
-        warning-patterns: ${{ inputs.warning-patterns }}
         nitpick: ${{ inputs.nitpick }}
         extra-args: ${{ inputs.extra-args }}
 
@@ -339,8 +335,6 @@ runs:
         source-dir: ${{ inputs.source-dir }}
         upload-failure-reports: ${{ inputs.upload-failure-reports }}
         error-outputs: ${{ inputs.error-outputs }}
-        warning-outputs: ${{ inputs.warning-outputs }}
-        warning-patterns: ${{ inputs.warning-patterns }}
         nitpick: ${{ inputs.nitpick }}
         extra-args: ${{ inputs.extra-args }}
 
@@ -354,8 +348,6 @@ runs:
         source-dir: ${{ inputs.source-dir }}
         upload-failure-reports: ${{ inputs.upload-failure-reports }}
         error-outputs: ${{ inputs.error-outputs }}
-        warning-outputs: ${{ inputs.warning-outputs }}
-        warning-patterns: ${{ inputs.warning-patterns }}
         nitpick: ${{ inputs.nitpick }}
         extra-args: ${{ inputs.extra-args }}
         html-copy-pdf: ${{ steps.parse-builders.outputs.run-pdflatex }}
