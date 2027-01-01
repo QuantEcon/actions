@@ -299,7 +299,10 @@ def build_ran_page(path, notebook, source, started, settings, execute_dir, cache
     and if it goes through the cache, whether the cache had it before this
     build. A page this build ran is in the cache from this build, or not at all
     if it raised. Pages with the same code share a record, so when this build
-    made it, the page that ran is the one that holds the record's outputs.
+    made it, a page that still holds what its .ipynb stores, and not what the
+    record does, was taken from it. One that ran can differ from the record
+    too: myst-nb drops glue()'s outputs and merges streams after it makes it
+    (myst_nb/ext/glue/__init__.py:110-127, myst_nb/core/utils.py:13).
     """
     if not written_since(path, started) or not has_run(code_cells(notebook)):
         return False
@@ -327,6 +330,6 @@ def build_ran_page(path, notebook, source, started, settings, execute_dir, cache
     if record.created.replace(tzinfo=timezone.utc).timestamp() <= started.stat().st_mtime:
         return False
     # Read by nbformat, as the record is, so that both hold text the same way.
-    cached = code_cells(cache.get_cache_bundle(record.pk).nb)
-    return [c.get("outputs") for c in code_cells(nbformat.read(path, as_version=4))] == [
-        c.get("outputs") for c in cached]
+    written, kept, cached = ([c.get("outputs") for c in cells] for cells in (
+        code_cells(nbformat.read(path, as_version=4)), stored, code_cells(cache.get_cache_bundle(record.pk).nb)))
+    return written != kept or written == cached

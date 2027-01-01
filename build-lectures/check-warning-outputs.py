@@ -63,6 +63,8 @@ ALLOWED_TAG = "prints-warning"
 SKIPPED_TAG = "skip-execution"
 # The first line of a warning, as Python's warnings.formatwarning() writes it.
 WARNING = re.compile(r".+?:\d+: (?P<name>\w+): (?P<message>.*)")
+# Its last line, the line of code that gave it: two spaces, then the line stripped.
+CODE_LINE = re.compile(r"  \S")
 WARNING_LINES = 200
 
 
@@ -79,11 +81,11 @@ def stderr_text(cell):
 def whole_message(first, rest):
     """A warning's message as one line, from its own first line and the lines after it.
 
-    Python ends a warning with the line of code that gave it, indented by two
-    spaces. Without one nothing marks the message's end, and what follows may
-    be other output, so the message is its first line that holds text.
+    Python ends a warning with the line of code that gave it. Without one
+    nothing marks the message's end, and what follows may be other output, so
+    the message is its first line that holds text.
     """
-    end = next((i for i, line in enumerate(rest) if line.startswith("  ")), None)
+    end = next((i for i, line in enumerate(rest) if CODE_LINE.match(line)), None)
     if end is None:
         return next((line.strip() for line in (first, *rest) if line.strip()), "")
     return " ".join(" ".join((first, *rest[:end])).split())

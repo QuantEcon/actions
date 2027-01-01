@@ -45,6 +45,8 @@ WARNS = "/tmp/ipykernel_1/2.py:2: FutureWarning: harness: a warning\n  f()\n"
 # Messages that start with a line break, as some of pandas' do.
 LONG_A = "a.py:1: FutureWarning: \nold_a() is deprecated,\nuse new_a()\n  old_a()\n"
 LONG_B = "a.py:2: FutureWarning: \nold_b() is deprecated\n  old_b()\n"
+# And one from a triple-quoted string, which keeps its indent.
+INDENTED = "a.py:{0}: FutureWarning: \n    old_{0}() is deprecated\n    \n  warnings.warn(\n"
 NOW = time.time()
 
 failures = []
@@ -140,6 +142,7 @@ def check_lines():
         ("two messages in one cell", [stream(WARNS + "a.py:1: FutureWarning: another\n")], DEFAULTS, 2),
         ("a warning with an empty message", [stream("a.py:1: FutureWarning: \n")], DEFAULTS, 1),
         ("two messages of several lines", [stream(LONG_A + LONG_B)], DEFAULTS, 2),
+        ("two messages that are indented", [stream(INDENTED.format(1) + INDENTED.format(2))], DEFAULTS, 2),
         ("a message of several lines, repeated", [stream(LONG_A * 2 + "\r 50%|##  | 1/2\n")], DEFAULTS, 1),
         ("a warning with no line of code, repeated before other output",
          [stream("a.py:1: FutureWarning: x\n" * 2 + "done\n")], DEFAULTS, 1),
@@ -161,6 +164,7 @@ def check_lines():
 
     for name, text, want in (
             ("of several lines", LONG_A, "old_a() is deprecated, use new_a()"),
+            ("that is indented", INDENTED.format(1), "old_1() is deprecated"),
             ("with no line of code, before other output", "a.py:1: FutureWarning: \nold_a()\ndone\n", "old_a()")):
         book = case()
         book.page("page.md", notebook(cell(stream(text))))
@@ -235,6 +239,13 @@ def check_pages():
     book.page("page.ipynb", ran, source=ran)
     book.cache("page.ipynb", stream("harness: printed now\n"))
     expect("an .ipynb from a record that another page's run made: count", book.check()[1], "0")
+    # myst-nb changes the outputs of a page it ran after it makes the record:
+    # with nb_merge_streams, and by glue().
+    book = case()
+    os.utime(book.started, (NOW - 60, NOW - 60))
+    book.page("page.ipynb", notebook(cell(stream("x\n" + WARNS))), source=ran)
+    book.cache("page.ipynb", stream("x\n"), stream(WARNS))
+    expect("an .ipynb whose outputs changed after this build's record was made: count", book.check()[1], "1")
     # One that raised leaves no record of its own beside the others'.
     book = case()
     book.page("other.ipynb", notebook(cell(source="g()")), source=notebook(cell(source="g()")))
