@@ -13,8 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `-W` never saw them. **The check is on by default and only reports**: after a build that passes,
   each warning gets an annotation on its cell and a row in the step summary, and no build's result
   changes. `warning-outputs: 'ignore'` turns it off, and `'fail'` fails the step. It reads only the
-  pages the build ran, so a pull request hears about the lectures it changes; one that changes
-  `environment.yml` runs, and reports, the whole book. `warning-patterns` gives the classes that
+  pages the build ran, so a pull request hears about the lectures whose code it changes; one that
+  changes `environment.yml` runs, and reports, the whole book. `warning-patterns` gives the classes that
   count, one per line, in place of `DeprecationWarning`, `FutureWarning` and `Pandas4Warning`, and
   the new output `warning-output-count` gives how many were reported. A cell tagged
   `prints-warning` may print one; a warning that a cell's tags hide from the page is still

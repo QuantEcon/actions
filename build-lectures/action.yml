@@ -773,6 +773,7 @@ runs:
         SOURCE_DIR: ${{ inputs.source-dir }}
         OUTPUT_DIR: ${{ inputs.output-dir }}
         STARTED: ${{ steps.build.outputs.started }}
+        EXTRA_ARGS: ${{ steps.check.outputs.extra-args }}
       run: |
         status=0
         python "$GITHUB_ACTION_PATH/check-warning-outputs.py" "$MODE" "$SOURCE_DIR" "$OUTPUT_DIR" "$STARTED" $PATTERNS || status=$?

@@ -17,12 +17,14 @@ purpose, and they are not reported.
 
 Usage: check-warning-outputs.py <fail|warn> <source-dir> <output-dir> <started> <pattern>...
 
-started is a file written as the build began. Exits 1 in `fail` mode when it
+started is a file written as the build began. EXTRA_ARGS in the environment
+holds the extra arguments jb build was given. Exits 1 in `fail` mode when it
 reports anything, a page it could not check included. In `warn` mode it exits
 0 whatever happens, since the check is on by default: what stops it is a
 warning too.
 """
 
+import os
 import re
 import sys
 from pathlib import Path
@@ -40,6 +42,7 @@ from executed_notebooks import (  # noqa: E402
     cell_name,
     cell_tags,
     code_cells,
+    config_path,
     escape_cell,
     escape_data,
     new_token,
@@ -55,6 +58,9 @@ from executed_notebooks import (  # noqa: E402
 
 # The cell tag that says a warning is there on purpose.
 ALLOWED_TAG = "prints-warning"
+# nbclient leaves a cell with this tag as it found it, so any outputs are the
+# ones its .ipynb stores (nbclient/client.py:968-970).
+SKIPPED_TAG = "skip-execution"
 # The first line of a warning, as Python's warnings.formatwarning() writes it.
 WARNING = re.compile(r".+?:\d+: (?P<name>\w+): (?P<message>.*)")
 WARNING_LINES = 200
@@ -70,27 +76,46 @@ def stderr_text(cell):
     return ANSI.sub("", "".join(pieces))
 
 
+def whole_message(first, rest):
+    """A warning's message as one line, from its own first line and the lines after it.
+
+    Python ends a warning with the line of code that gave it, indented by two
+    spaces. Without one nothing marks the message's end, and what follows may
+    be other output, so the message is its first line that holds text.
+    """
+    end = next((i for i, line in enumerate(rest) if line.startswith("  ")), None)
+    if end is None:
+        return next((line.strip() for line in (first, *rest) if line.strip()), "")
+    return " ".join(" ".join((first, *rest[:end])).split())
+
+
 def find_warnings(text, patterns):
-    """Each warning in text whose class holds a pattern: its first line, and its lines.
+    """Each warning in text whose class holds a pattern: its class and message, and its lines.
 
     One that the cell repeats, from a loop say, is one warning with the lines
     of each. A warning's lines run to the next warning's, of any class.
     """
-    found = {}
-    lines = None
+    blocks = []
     for line in text.splitlines():
         match = WARNING.match(line)
         if match:
-            lines = None
-            if any(pattern in match["name"] for pattern in patterns):
-                lines = found.setdefault(f"{match['name']}: {match['message']}".strip(), [])
-        if lines is not None:
-            lines.append(line)
+            blocks.append((match, [line]))
+        elif blocks:
+            blocks[-1][1].append(line)
+    found = {}
+    for match, lines in blocks:
+        if any(pattern in match["name"] for pattern in patterns):
+            message = whole_message(match["message"], lines[1:])
+            found.setdefault(f"{match['name']}: {message}".strip(), []).extend(lines)
     return found
 
 
-def check(mode, source_dir, output_dir, started, patterns):
-    """Report the warnings, and return how many, and how many pages went unchecked."""
+def check(mode, source_dir, output_dir, started, patterns, jb_args):
+    """Report the warnings, and return how many, and how many pages went unchecked.
+
+    jb_args is what jb build was given after its own arguments, as --config
+    there names the book's settings in place of source_dir's _config.yml.
+    """
     execute_dir = output_dir / "_build" / "jupyter_execute"
     level = "error" if mode == "fail" else "warning"
 
@@ -100,8 +125,9 @@ def check(mode, source_dir, output_dir, started, patterns):
         print(f"No executed notebooks to check: {execute_dir} does not exist.")
         return 0, 0
 
-    config, note = read_config(source_dir, "for how the book is executed, and an .ipynb page that "
-                                           "stores outputs is taken to go through the execution cache")
+    config, note = read_config(config_path(source_dir, jb_args),
+                               "for how the book is executed, and an .ipynb page that stores outputs is "
+                               "taken to go through the execution cache")
     if note:
         print(f"::notice::{escape_data(note)}")
     execution = book_execution(config)
@@ -130,8 +156,11 @@ def check(mode, source_dir, output_dir, started, patterns):
             page_hits = []
             page_allowed = 0
             for ordinal, cell in enumerate(cells):
+                tags = cell_tags(cell) or []
+                if SKIPPED_TAG in tags:
+                    continue
                 found = find_warnings(stderr_text(cell), patterns)
-                if ALLOWED_TAG in (cell_tags(cell) or []):
+                if ALLOWED_TAG in tags:
                     page_allowed += len(found)
                     continue
                 page_hits += [{
@@ -195,7 +224,8 @@ def main():
     # A notebook can hold text that stdout's encoding has no bytes for.
     sys.stdout.reconfigure(errors="backslashreplace")
     try:
-        count, unchecked = check(mode, Path(source_dir), Path(output_dir), Path(started), sys.argv[5:])
+        count, unchecked = check(mode, Path(source_dir), Path(output_dir), Path(started), sys.argv[5:],
+                                 os.environ.get("EXTRA_ARGS", "").split())
         set_count(count)
     except Exception as exc:
         level = "error" if mode == "fail" else "warning"

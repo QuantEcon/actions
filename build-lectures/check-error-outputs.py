@@ -137,8 +137,9 @@ def main():
         set_count(0)
         return 0
 
-    config, note = read_config(source_dir, "for execute.allow_errors, and every page is matched "
-                                           "against the execution cache at its default path")
+    config, note = read_config(source_dir / "_config.yml",
+                               "for execute.allow_errors, and every page is matched "
+                               "against the execution cache at its default path")
     if note:
         print(f"::notice::{escape_data(note)}")
     allowed_book_wide = book_allows_errors(config)

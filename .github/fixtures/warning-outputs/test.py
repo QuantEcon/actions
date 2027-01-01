@@ -9,7 +9,8 @@ of the action's own steps, read from action.yml. Its promises:
     <message>` whose class holds a pattern, and nothing else does;
   - only a page this build ran counts: written since the build began, and run
     rather than rendered with the outputs its .ipynb stores, in each of
-    myst-nb's execution modes;
+    myst-nb's execution modes, by the settings file the build read; and on
+    such a page, only a cell that ran;
   - a cell tagged prints-warning is allowed, and one whose warning the page
     hides is not;
   - with warn nothing fails the step: not a notebook that can't be read, nor a
@@ -41,6 +42,9 @@ ROOT = Path.cwd()
 ACTION = ROOT / "build-lectures"
 DEFAULTS = ["DeprecationWarning", "FutureWarning", "Pandas4Warning"]
 WARNS = "/tmp/ipykernel_1/2.py:2: FutureWarning: harness: a warning\n  f()\n"
+# Messages that start with a line break, as some of pandas' do.
+LONG_A = "a.py:1: FutureWarning: \nold_a() is deprecated,\nuse new_a()\n  old_a()\n"
+LONG_B = "a.py:2: FutureWarning: \nold_b() is deprecated\n  old_b()\n"
 NOW = time.time()
 
 failures = []
@@ -91,6 +95,17 @@ class Book:
         path.write_text(written if isinstance(written, str) else json.dumps(written), encoding="utf-8")
         os.utime(path, (at, at))
 
+    def cache(self, name, *outputs):
+        """Put the page's source in the execution cache, with these outputs for its first code cell."""
+        path = self.lectures / name
+        source = path.read_text(encoding="utf-8")
+        if outputs:
+            executed = json.loads(source)
+            executed["cells"][0]["outputs"] = list(outputs)
+            path.write_text(json.dumps(executed), encoding="utf-8")
+        get_cache(self.folder / "_build" / ".jupyter_cache").cache_notebook_file(path, check_validity=False)
+        path.write_text(source, encoding="utf-8")
+
     def check(self, mode="warn", patterns=DEFAULTS, started=None, **env):
         """Run the check. Gives its exit status, its count (None when unset), its log and its summary."""
         output, summary = self.folder / "output", self.folder / "summary"
@@ -124,6 +139,10 @@ def check_lines():
         ("a warning repeated in one cell", [stream(WARNS * 3)], DEFAULTS, 1),
         ("two messages in one cell", [stream(WARNS + "a.py:1: FutureWarning: another\n")], DEFAULTS, 2),
         ("a warning with an empty message", [stream("a.py:1: FutureWarning: \n")], DEFAULTS, 1),
+        ("two messages of several lines", [stream(LONG_A + LONG_B)], DEFAULTS, 2),
+        ("a message of several lines, repeated", [stream(LONG_A * 2 + "\r 50%|##  | 1/2\n")], DEFAULTS, 1),
+        ("a warning with no line of code, repeated before other output",
+         [stream("a.py:1: FutureWarning: x\n" * 2 + "done\n")], DEFAULTS, 1),
         ("a class in no pattern", [stream("a.py:1: UserWarning: x\n")], DEFAULTS, 0),
         ("patterns that replace the defaults", [stream(WARNS + "a.py:1: UserWarning: x\n")], ["UserWarning"], 1),
         ("a warning's line on stdout", [stream(WARNS, "stdout")], DEFAULTS, 0),
@@ -140,6 +159,16 @@ def check_lines():
         book.page("page.md", notebook(cell(*outputs)))
         expect(f"{name}: count", book.check(patterns=patterns)[1], str(want))
 
+    for name, text, want in (
+            ("of several lines", LONG_A, "old_a() is deprecated, use new_a()"),
+            ("with no line of code, before other output", "a.py:1: FutureWarning: \nold_a()\ndone\n", "old_a()")):
+        book = case()
+        book.page("page.md", notebook(cell(stream(text))))
+        _, _, log, summary = book.check()
+        expect(f"a message {name}: in the annotation and the summary",
+               (f"the cell printed FutureWarning: {want}. " in log, f"| FutureWarning: {want} |" in summary),
+               (True, True))
+
 
 def check_pages():
     """Which pages this build ran."""
@@ -153,6 +182,12 @@ def check_pages():
            "printed FutureWarning: harness: a warning. " in log, True)
     expect("its summary", "| `lectures/page.md` | 1 | FutureWarning: harness: a warning |" in summary, True)
     expect("a page just run, fail: status and count", book.check("fail")[:2], (1, "1"))
+    book = case()
+    book.page("page.md", notebook(cell(), cell(stream(WARNS))),
+              "# Title\n\n```{code-cell} python3\n1\n```\n\n```{code-cell} python3\nf()\n```\n")
+    _, _, log, summary = book.check()
+    expect("the second cell's line, in the annotation and the summary",
+           ("::warning file=lectures/page.md,line=7::" in log, "| 2 (line 7) |" in summary), (True, True))
 
     book = case()
     book.page("page.md", ran, at=NOW - 5)
@@ -190,9 +225,37 @@ def check_pages():
         book = case()
         book.page("page.ipynb", ran, source=ran, at=began + 90)
         os.utime(book.started, (began, began))
-        get_cache(book.folder / "_build" / ".jupyter_cache").cache_notebook_file(
-            book.lectures / "page.ipynb", check_validity=False)
+        book.cache("page.ipynb")
         expect(f"an .ipynb cached {name}: count", book.check(TZ="TEST-11")[1], want)
+
+    # Two pages with the same code share a cache record. This build ran one of
+    # them, which printed nothing, and took the other from the record.
+    book = case()
+    os.utime(book.started, (NOW - 60, NOW - 60))
+    book.page("page.ipynb", ran, source=ran)
+    book.cache("page.ipynb", stream("harness: printed now\n"))
+    expect("an .ipynb from a record that another page's run made: count", book.check()[1], "0")
+    # One that raised leaves no record of its own beside the others'.
+    book = case()
+    book.page("other.ipynb", notebook(cell(source="g()")), source=notebook(cell(source="g()")))
+    book.cache("other.ipynb")
+    book.page("page.ipynb", ran, source=ran)
+    expect("an .ipynb with no record in a cache that holds others: count", book.check()[1], "1")
+
+    # A skipped cell keeps what its .ipynb stores, on a page that ran.
+    skipped = notebook(cell(stream("ran\n", "stdout"), source="print('ran')"),
+                       cell(stream(WARNS), tags=["skip-execution"]))
+    book = case()
+    book.page("page.ipynb", skipped, source=skipped)
+    expect("an .ipynb's cell tagged skip-execution: count", book.check()[1], "0")
+
+    # jb build's --config names the book's settings in place of _config.yml.
+    for name, args in (("--config path", "-W --config other.yml"), ("--config=path", "--config=other.yml -W"),
+                       ("the last of two", "--config lectures/_config.yml --config other.yml")):
+        book = case("execute:\n  execute_notebooks: off\n")
+        (book.folder / "other.yml").write_text("execute:\n  execute_notebooks: force\n")
+        book.page("page.ipynb", ran, source=ran)
+        expect(f"an .ipynb, off in _config.yml and force in {name}: count", book.check(EXTRA_ARGS=args)[1], "1")
 
 
 def check_tags():

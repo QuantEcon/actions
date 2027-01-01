@@ -103,12 +103,26 @@ def set_count(count):
 # --- The book and its pages ---
 
 
-def read_config(source_dir, effect):
-    """_config.yml, {} without one, or None and a note if it can't be read.
+def config_path(source_dir, jb_args):
+    """The settings file jb build read: the last --config it was given, or source_dir's _config.yml.
+
+    A path given is taken from where jb build ran, which is where the checks
+    run too (jupyter_book/cli/main.py:261-265).
+    """
+    path = source_dir / "_config.yml"
+    for i, arg in enumerate(jb_args):
+        if arg.startswith("--config="):
+            path = Path(arg.split("=", 1)[1])
+        elif arg == "--config" and i + 1 < len(jb_args):
+            path = Path(jb_args[i + 1])
+    return path
+
+
+def read_config(config, effect):
+    """The _config.yml at config, {} without one, or None and a note if it can't be read.
 
     effect ends the note's first clause: what was not read, and what follows.
     """
-    config = source_dir / "_config.yml"
     if not config.is_file():
         return {}, None
     try:
@@ -284,7 +298,8 @@ def build_ran_page(path, notebook, source, started, settings, execute_dir, cache
     asked (myst_nb/core/execute/__init__.py:46-71): whether the page was to run,
     and if it goes through the cache, whether the cache had it before this
     build. A page this build ran is in the cache from this build, or not at all
-    if it raised.
+    if it raised. Pages with the same code share a record, so when this build
+    made it, the page that ran is the one that holds the record's outputs.
     """
     if not written_since(path, started) or not has_run(code_cells(notebook)):
         return False
@@ -309,4 +324,9 @@ def build_ran_page(path, notebook, source, started, settings, execute_dir, cache
     except KeyError:
         return True
     # The record's time is UTC, and has no zone (jupyter_cache/cache/db.py:295).
-    return record.created.replace(tzinfo=timezone.utc).timestamp() > started.stat().st_mtime
+    if record.created.replace(tzinfo=timezone.utc).timestamp() <= started.stat().st_mtime:
+        return False
+    # Read by nbformat, as the record is, so that both hold text the same way.
+    cached = code_cells(cache.get_cache_bundle(record.pk).nb)
+    return [c.get("outputs") for c in code_cells(nbformat.read(path, as_version=4))] == [
+        c.get("outputs") for c in cached]
