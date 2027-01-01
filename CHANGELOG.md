@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Container images**: both images gain `fonts-open-sans`, so plotly's static exports draw their
+  text in Open Sans, plotly's default font, as they do in a build that installs TeX Live with its
+  recommended packages; until now the images had no Open Sans, and drew it in an Arial-like face
+  (#349). A page whose outputs are in an execution cache keeps the old font until it runs again.
+  The lean image, `quantecon-build`, gains `lmodern`, so mystmd's `plain_latex_book` template finds
+  `lmodern.sty` there and a mystmd book can export its PDF; the full image had it already (#353).
+  The full image's fontconfig cache directory now has mode 755, as the lean image's does, not 777
+  (#425). The smoke test checks all three in both images.
+
 ### Documentation
 - **User manual** (#179): the manual is also a site, at https://quantecon.github.io/actions/,
   built from `docs/user` on each push to `main` with mystmd 1.15.0 and QuantEcon's manual theme,

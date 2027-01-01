@@ -45,6 +45,22 @@ echo "== container marker =="
 cat /etc/quantecon-container
 
 if [ "$MODE" != "--self-test" ]; then
+  # Without Open Sans no build fails: fontconfig answers with another face, and
+  # plotly's exported figures change their text without a word (#349). Without
+  # lmodern only a build that loads it fails, and this fixture's do not (#353).
+  # So ask for each by name. The cache directory's mode is written by hand in
+  # both Dockerfiles, and had drifted between them (#425).
+  echo "== fonts =="
+  family="$(fc-match -f '%{family}' 'Open Sans')"
+  case "$family" in
+    "Open Sans"*) echo "Open Sans: $family" ;;
+    *) echo "::error::fontconfig answers 'Open Sans', plotly's default font, with [$family]: is fonts-open-sans installed?"; exit 1 ;;
+  esac
+  kpsewhich lmodern.sty || { echo "::error::TeX cannot find lmodern.sty: is lmodern installed?"; exit 1; }
+  mode="$(stat -c %a /var/cache/fontconfig)"
+  [ "$mode" = 755 ] || { echo "::error::/var/cache/fontconfig has mode $mode, not 755, the mode both images share"; exit 1; }
+  echo "fontconfig cache: mode $mode"
+
   echo "== xelatex =="
   xelatex -interaction=nonstopmode test-xelatex.tex
   ls -lh test-xelatex.pdf
